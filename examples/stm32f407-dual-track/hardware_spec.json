@@ -1,0 +1,31 @@
+{
+  "project": "stm32f407_pilot",
+  "mcu": "STM32F407ZET6",
+  "clock": {
+    "hse_mhz": 8,
+    "target_sysclk_mhz": 168,
+    "apb1_mhz": 42,
+    "apb2_mhz": 84
+  },
+  "debug": {
+    "interface": "SWD",
+    "probe": "J-Link",
+    "log_channel": "USART1_115200 + SEGGER_RTT_CH0"
+  },
+  "peripherals": [
+    {
+      "ip": "USART1",
+      "mode": "Asynchronous",
+      "params": {
+        "BaudRate": 115200
+      }
+    }
+  ],
+  "pins": [
+    { "pin": "PA13", "signal": "SYS_JTMS-SWDIO", "label": "SWDIO" },
+    { "pin": "PA14", "signal": "SYS_JTCK-SWCLK", "label": "SWCLK" },
+    { "pin": "PA9",  "signal": "USART1_TX",      "label": "DBG_TX" },
+    { "pin": "PA10", "signal": "USART1_RX",      "label": "DBG_RX" },
+    { "pin": "PG2",  "signal": "GPIO_Output",    "label": "LED_RUN", "pull": "GPIO_PULLUP", "init_state": "GPIO_PIN_SET" }
+  ]
+}
