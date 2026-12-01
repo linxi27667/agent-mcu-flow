@@ -1,0 +1,70 @@
+{
+  "project": "stm32f407_baremetal",
+  "target": "stm32",
+  "device": "STM32F407ZE",
+  "build": {
+    "system": "cmake",
+    "preset": "Debug",
+    "dir": "build/Debug",
+    "elf": "build/Debug/stm32f407_baremetal.elf"
+  },
+  "gates": {
+    "arch_check": true,
+    "arch_strict": true,
+    "host_test": "optional",
+    "host_test_dir": "tests/host",
+    "size_gate": {
+      "elf": "build/Debug/stm32f407_baremetal.elf",
+      "flash_kb": 512,
+      "ram_kb": 128,
+      "max_flash_pct": 85.0,
+      "max_ram_pct": 85.0,
+      "max_flash_bytes": 445644,
+      "max_ram_bytes": 111411,
+      "max_func_stack_bytes": 512
+    }
+  },
+  "hardware": {
+    "flash": true,
+    "flasher": "jlink",
+    "interface": "SWD",
+    "speed": 4000,
+    "hse_mhz": 8,
+    "expect_sysclk_mhz": 168,
+    "register_targets": [
+      "RCC.CR",
+      "RCC.CFGR",
+      "GPIOG.MODER"
+    ],
+    "register_expect": [
+      "RCC.CR.HSERDY=1",
+      "RCC.CR.PLLRDY=1",
+      "RCC.CFGR.SWS=2"
+    ],
+    "rtt_channel": 0,
+    "capture_seconds": 10,
+    "required_log_patterns": [
+      "\\[BOOT\\].*BOOT_OK",
+      "\\[FSM\\] SAFETY SAFETY_IDLE -> SAFETY_PRECHECK"
+    ],
+    "forbidden_log_patterns": [
+      "HardFault",
+      "FAULT:",
+      "assert failed"
+    ]
+  },
+  "_comment_external_capture_cmd": [
+    "Optional logic-analyzer or external capture hook (rename key to 'external_capture_cmd' to activate):",
+    [
+      "sigrok-cli",
+      "-d",
+      "fx2lafw",
+      "--config",
+      "samplerate=1M",
+      "--time",
+      "2000",
+      "-o",
+      "{evidence_dir}/capture.sr"
+    ]
+  ]
+}

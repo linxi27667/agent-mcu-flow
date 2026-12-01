@@ -1,0 +1,39 @@
+{
+  "project": "mspm0g3507_pilot",
+  "track": "mspm0-baremetal",
+  "mcu": "MSPM0G3507",
+  "arch": "cortex-m0plus",
+  "clock": {
+    "sysosc_mhz": 32,
+    "target_sysclk_mhz": 80,
+    "ulpclk_mhz": 40
+  },
+  "memory_budget": {
+    "flash_kb": 128,
+    "ram_kb": 32,
+    "max_flash_pct": 85.0,
+    "max_ram_pct": 85.0,
+    "max_func_stack_bytes": 512
+  },
+  "debug": {
+    "interface": "SWD",
+    "probe": "J-Link / XDS110",
+    "log_channel": "UART0_115200 + SEGGER_RTT_CH0"
+  },
+  "peripherals": [
+    {
+      "ip": "UART0",
+      "mode": "Asynchronous",
+      "params": {
+        "BaudRate": 115200
+      }
+    }
+  ],
+  "pins": [
+    { "pin": "PA19", "signal": "SYSCTL_SWDIO", "label": "SWDIO" },
+    { "pin": "PA20", "signal": "SYSCTL_SWCLK", "label": "SWCLK" },
+    { "pin": "PA10", "signal": "UART0_TX", "label": "DBG_TX" },
+    { "pin": "PA11", "signal": "UART0_RX", "label": "DBG_RX" },
+    { "pin": "PA0",  "signal": "GPIO_Output", "label": "LED_RUN", "init_state": "LOW" }
+  ]
+}

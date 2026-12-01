@@ -1,0 +1,89 @@
+{
+  "id": "stm32",
+  "name": "STMicroelectronics STM32 (Cortex-M)",
+  "family": "STM32",
+  "arch": [
+    "ARMv6-M (Cortex-M0/M0+)",
+    "ARMv7-M (Cortex-M3)",
+    "ARMv7E-M (Cortex-M4/M7)"
+  ],
+  "supported_series": [
+    "STM32F0",
+    "STM32F1",
+    "STM32F4",
+    "STM32G4",
+    "STM32L4",
+    "STM32H7"
+  ],
+  "toolchains": [
+    "arm-none-eabi-gcc + CMake/Ninja (STM32CubeCLT)",
+    "Keil MDK-ARM (UV4.exe)",
+    "STM32CubeMX 6.16.1 Headless CLI (-q)"
+  ],
+  "probes": [
+    "SEGGER J-Link (SWD/RTT/GDB)",
+    "ST-LINK (OpenOCD / STM32CubeProgrammer)",
+    "CMSIS-DAP (pyOCD / OpenOCD)"
+  ],
+  "scaffold_tracks": [
+    "stm32-cubemx-cmake",
+    "stm32-baremetal-reg"
+  ],
+  "golden_bases": [
+    {
+      "file": "base-ioc/STM32F407ZET6_HSE8_168MHz_CMake.ioc",
+      "mcu": "STM32F407ZET6",
+      "family": "STM32F4",
+      "hse_mhz": 8,
+      "sysclk_mhz": 168,
+      "apb1_mhz": 42,
+      "apb2_mhz": 84,
+      "toolchain": "CMake",
+      "swd_pins": ["PA13", "PA14"]
+    },
+    {
+      "file": "base-ioc/STM32F407ZET6_HSE25_168MHz_CMake.ioc",
+      "mcu": "STM32F407ZET6",
+      "family": "STM32F4",
+      "hse_mhz": 25,
+      "sysclk_mhz": 168,
+      "apb1_mhz": 42,
+      "apb2_mhz": 84,
+      "toolchain": "CMake",
+      "swd_pins": ["PA13", "PA14"]
+    },
+    {
+      "file": "base-ioc/STM32F103C8T6_HSE8_72MHz_CMake.ioc",
+      "mcu": "STM32F103C8T6",
+      "family": "STM32F1",
+      "hse_mhz": 8,
+      "sysclk_mhz": 72,
+      "apb1_mhz": 36,
+      "apb2_mhz": 72,
+      "toolchain": "CMake",
+      "swd_pins": ["PA13", "PA14"]
+    },
+    {
+      "file": "base-ioc/STM32G431CBU6_HSE8_170MHz_CMake.ioc",
+      "mcu": "STM32G431CBU6",
+      "family": "STM32G4",
+      "hse_mhz": 8,
+      "sysclk_mhz": 170,
+      "apb1_mhz": 170,
+      "apb2_mhz": 170,
+      "toolchain": "CMake",
+      "swd_pins": ["PA13", "PA14"]
+    },
+    {
+      "file": "base-ioc/STM32H743VIT6_HSE25_480MHz_CMake.ioc",
+      "mcu": "STM32H743VIT6",
+      "family": "STM32H7",
+      "hse_mhz": 25,
+      "sysclk_mhz": 480,
+      "apb1_mhz": 120,
+      "apb2_mhz": 120,
+      "toolchain": "CMake",
+      "swd_pins": ["PA13", "PA14"]
+    }
+  ]
+}

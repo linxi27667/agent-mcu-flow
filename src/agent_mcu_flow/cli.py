@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow."""
+"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.2."""
 from __future__ import annotations
 
 import argparse
@@ -8,11 +8,17 @@ from pathlib import Path
 from typing import Any
 
 from agent_mcu_flow import __version__
-from agent_mcu_flow.arch_check import scan_architecture
+from agent_mcu_flow.arch_check import run_cppcheck, scan_architecture
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
 from agent_mcu_flow.env_detect import detect_environment
+from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
+from agent_mcu_flow.hil_runner import run_hil_flow
+from agent_mcu_flow.host_test import run_host_tests
+from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.mcp_server import serve_stdio
-from agent_mcu_flow.scaffold import scaffold_project
+from agent_mcu_flow.probes import list_probes
+from agent_mcu_flow.scaffold import SUPPORTED_TRACKS, scaffold_project
+from agent_mcu_flow.size_gate import evaluate_size_gate
 from agent_mcu_flow.svd import (
     JLinkCommanderBackend,
     JLinkGdbBackend,
@@ -58,13 +64,16 @@ def _add_hw_args(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-mcu", description="AI-native MCU workflow & HIL verification CLI")
+    parser = argparse.ArgumentParser(prog="agent-mcu", description="AI-native multi-MCU workflow & HIL verification CLI")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_det = sub.add_parser("detect", help="Detect MCU toolchains, probes, SVD files, and projects")
     p_det.add_argument("project_path", nargs="?", default=".")
     p_det.add_argument("--json", action="store_true")
+
+    p_prb = sub.add_parser("probe-list", help="Enumerate connected J-Link/ST-Link/probe-rs probes and USB serial ports")
+    p_prb.add_argument("--json", action="store_true")
 
     p_sq = sub.add_parser("svd-query", help="Query CMSIS-SVD register/bitfield layout offline")
     p_sq.add_argument("--svd")
@@ -88,8 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_clk.add_argument("--tolerance-mhz", type=float, default=0.5)
     p_clk.add_argument("--strict-warnings", action="store_true")
 
-    p_flt = sub.add_parser("fault-decode", help="Decode Cortex-M HardFault / BusFault / UsageFault")
+    p_flt = sub.add_parser("fault-decode", help="Decode Cortex-M HardFault/BusFault/UsageFault (auto-adapts M0+/M4/M7/M33)")
     _add_hw_args(p_flt)
+    p_flt.add_argument("--core", help="Optional explicit Cortex-M core (cortex-m0, cortex-m0+, cortex-m3, cortex-m4, cortex-m7, cortex-m23, cortex-m33)")
     p_flt.add_argument("--elf", help="Optional ELF path for addr2line source resolution")
 
     p_ioc = sub.add_parser("ioc-audit", help="Parse .ioc and cross-audit against hardware_spec.json")
@@ -104,17 +114,59 @@ def build_parser() -> argparse.ArgumentParser:
     p_cm.add_argument("--out-dir", type=Path, required=True)
     p_cm.add_argument("--base-ioc", type=Path)
     p_cm.add_argument("--toolchain", default="CMake")
-    p_cm.add_argument("--execute", action="store_true", help="Invoke STM32CubeMX -q headlessly")
+    p_cm.add_argument("--execute", action="store_true", help="Invoke STM32CubeMX -q headlessly with backup/rollback")
+    p_cm.add_argument("--diff", action="store_true", help="Include before/after .ioc diff")
     p_cm.add_argument("--cubemx-exe")
     p_cm.add_argument("--json", action="store_true")
 
-    p_arch = sub.add_parser("arch-check", help="Run 3-layer C architecture gate")
+    p_epin = sub.add_parser("esp-pin-audit", help="Audit ESP32/S2/S3/C3/C6/P4 pinmap JSON for hardware traps")
+    p_epin.add_argument("pinmap", type=Path)
+    p_epin.add_argument("--json", action="store_true")
+
+    p_eflt = sub.add_parser("esp-fault-decode", help="Decode ESP32 serial crash / Guru Meditation / WDT log")
+    p_eflt.add_argument("log_file", type=Path)
+    p_eflt.add_argument("--chip", default="esp32s3")
+    p_eflt.add_argument("--elf")
+    p_eflt.add_argument("--json", action="store_true")
+
+    p_arch = sub.add_parser("arch-check", help="Run 3-layer C architecture and embedded safety gate")
     p_arch.add_argument("root", nargs="?", default=".")
     p_arch.add_argument("--strict", action="store_true")
+    p_arch.add_argument("--cppcheck", action="store_true", help="Also run cppcheck if installed")
     p_arch.add_argument("--json", action="store_true")
 
-    p_sc = sub.add_parser("scaffold", help="Scaffold a 3-track MCU firmware project")
-    p_sc.add_argument("--track", choices=["stm32-cubemx-cmake", "stm32-baremetal-reg", "esp32-idf"], required=True)
+    p_sz = sub.add_parser("size-gate", help="Enforce ELF32 Flash/RAM budgets and GCC -fstack-usage (*.su) bounds")
+    p_sz.add_argument("--elf", type=Path)
+    p_sz.add_argument("--build-dir", type=Path)
+    p_sz.add_argument("--hardware-spec", type=Path, help="Optional hardware_spec.json containing memory_budget")
+    p_sz.add_argument("--flash-kb", type=float)
+    p_sz.add_argument("--ram-kb", type=float)
+    p_sz.add_argument("--max-flash-pct", type=float)
+    p_sz.add_argument("--max-ram-pct", type=float)
+    p_sz.add_argument("--max-func-stack", type=int)
+    p_sz.add_argument("--allow-dynamic-stack", action="store_true")
+    p_sz.add_argument("--json", action="store_true")
+
+    p_ht = sub.add_parser("host-test", help="Compile and run pure-C host unit tests under tests/host/")
+    p_ht.add_argument("root", nargs="?", default=".")
+    p_ht.add_argument("--compiler")
+    p_ht.add_argument("--test-dir", default="tests/host")
+    p_ht.add_argument("--json", action="store_true")
+
+    p_log = sub.add_parser("log-analyze", help="Analyze RTT/serial log for [BOOT], [FSM] timelines, and errors")
+    p_log.add_argument("log_file", help="Path to log file or '-' for stdin")
+    p_log.add_argument("--json", action="store_true")
+
+    p_hil = sub.add_parser("hil-run", help="Execute declarative mcu_flow.json closed-loop HIL verification")
+    p_hil.add_argument("config", type=Path, help="Path to mcu_flow.json")
+    p_hil.add_argument("--confirm-output-safe", action="store_true")
+    p_hil.add_argument("--dry-run", action="store_true")
+    p_hil.add_argument("--skip-hardware", action="store_true")
+    p_hil.add_argument("--evidence-dir", type=Path)
+    p_hil.add_argument("--json", action="store_true")
+
+    p_sc = sub.add_parser("scaffold", help="Scaffold a standardized multi-MCU firmware project")
+    p_sc.add_argument("--track", choices=list(SUPPORTED_TRACKS), required=True)
     p_sc.add_argument("--out", type=Path, required=True)
     p_sc.add_argument("--name", default="mcu_firmware")
     p_sc.add_argument("--mcu", default="STM32F407ZET6")
@@ -136,6 +188,9 @@ def main(argv: list[str] | None = None) -> int:
             return serve_stdio()
         if args.cmd == "detect":
             _emit(detect_environment(args.project_path), True)
+            return 0
+        if args.cmd == "probe-list":
+            _emit(list_probes(), True)
             return 0
         if args.cmd == "svd-query":
             svd = discover_svd(args.device, args.svd)
@@ -160,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             return 0 if rep["passed"] else 2
         if args.cmd == "fault-decode":
-            rep = decode_cortex_m_fault(_hw_backend(args), elf_path=args.elf)
+            rep = decode_cortex_m_fault(_hw_backend(args), elf_path=args.elf, core=args.core)
             _emit(rep, True)
             return 0
         if args.cmd == "ioc-audit":
@@ -179,15 +234,63 @@ def main(argv: list[str] | None = None) -> int:
             return 2 if errors > 0 else 0
         if args.cmd == "cubemx-apply":
             rep = apply_cubemx_spec(
-                args.spec, args.out_dir, base_ioc=args.base_ioc,
-                toolchain=args.toolchain, execute=args.execute, cubemx_exe=args.cubemx_exe,
+                args.spec, args.out_dir, base_ioc=args.base_ioc, toolchain=args.toolchain,
+                execute=args.execute, cubemx_exe=args.cubemx_exe, diff=args.diff,
             )
+            _emit(rep, True)
+            return 0
+        if args.cmd == "esp-pin-audit":
+            data = json.loads(args.pinmap.read_text(encoding="utf-8-sig"))
+            rep = audit_esp32_pinmap(data)
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "esp-fault-decode":
+            text = args.log_file.read_text(encoding="utf-8-sig", errors="replace")
+            rep = decode_esp32_fault(text, elf_path=args.elf, chip=args.chip)
             _emit(rep, True)
             return 0
         if args.cmd == "arch-check":
             rep = scan_architecture(args.root)
+            if args.cppcheck:
+                rep["cppcheck"] = run_cppcheck(args.root)
             _emit(rep, True)
             return int(rep["errors"] > 0 or (args.strict and rep["warnings"] > 0))
+        if args.cmd == "size-gate":
+            budget: dict[str, Any] = {}
+            if args.hardware_spec:
+                spec = json.loads(args.hardware_spec.read_text(encoding="utf-8-sig"))
+                budget = dict(spec.get("memory_budget") or {})
+            rep = evaluate_size_gate(
+                elf_path=args.elf,
+                build_dir=args.build_dir,
+                flash_kb=args.flash_kb if args.flash_kb is not None else budget.get("flash_kb"),
+                ram_kb=args.ram_kb if args.ram_kb is not None else budget.get("ram_kb"),
+                max_flash_pct=args.max_flash_pct if args.max_flash_pct is not None else float(budget.get("max_flash_pct", 85.0)),
+                max_ram_pct=args.max_ram_pct if args.max_ram_pct is not None else float(budget.get("max_ram_pct", 85.0)),
+                max_func_stack=args.max_func_stack if args.max_func_stack is not None else int(budget.get("max_func_stack_bytes", 512)),
+                forbid_dynamic_stack=not args.allow_dynamic_stack,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "host-test":
+            rep = run_host_tests(args.root, compiler=args.compiler, test_dir=args.test_dir)
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "log-analyze":
+            text = sys.stdin.read() if args.log_file == "-" else Path(args.log_file).read_text(encoding="utf-8-sig", errors="replace")
+            rep = analyze_log(text)
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "hil-run":
+            rep = run_hil_flow(
+                args.config,
+                confirm_output_safe=args.confirm_output_safe,
+                dry_run=args.dry_run,
+                skip_hardware=args.skip_hardware,
+                evidence_dir=args.evidence_dir,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
         if args.cmd == "scaffold":
             rep = scaffold_project(
                 track=args.track, out_dir=args.out, name=args.name, mcu=args.mcu,

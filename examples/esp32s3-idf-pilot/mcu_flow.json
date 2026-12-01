@@ -1,0 +1,48 @@
+{
+  "project": "esp32s3_idf_pilot",
+  "target": "esp32",
+  "device": "esp32s3",
+  "build": {
+    "system": "esp-idf",
+    "dir": "build",
+    "elf": "build/esp32s3_idf_pilot.elf"
+  },
+  "gates": {
+    "arch_check": true,
+    "arch_strict": true,
+    "pinmap_path": "docs/pinmap.json",
+    "host_test": "optional",
+    "host_test_dir": "tests/host"
+  },
+  "hardware": {
+    "flash": true,
+    "port": "COM6",
+    "baud": 115200,
+    "capture_seconds": 15,
+    "required_log_patterns": [
+      "BOOT_OK",
+      "\\[FSM\\] SAFETY"
+    ],
+    "forbidden_log_patterns": [
+      "Guru Meditation Error",
+      "Task watchdog got triggered",
+      "Stack canary watchpoint",
+      "Brownout detector was triggered"
+    ]
+  },
+  "_comment_external_capture_cmd": [
+    "Optional timed UART capture hook (rename key to 'external_capture_cmd' to activate):",
+    [
+      "python",
+      "../../targets/esp32/scripts/serial-capture.py",
+      "--port",
+      "COM6",
+      "--baud",
+      "115200",
+      "--seconds",
+      "15",
+      "--out",
+      "{evidence_dir}/uart.log"
+    ]
+  ]
+}

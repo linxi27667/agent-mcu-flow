@@ -21,30 +21,72 @@ jobs:
       - name: Install dev dependencies
         run: uv sync --extra dev
       - name: Ruff lint
-        run: uv run ruff check src tests
-      - name: Pytest suite
+        run: uv run ruff check src tests targets/esp32/scripts/serial-capture.py
+      - name: Full pytest suite
         run: uv run pytest -v
-      - name: Run CLI workflow gates on STM32F407 dual-track pilot
-        run: |
-          uv run agent-mcu arch-check examples/stm32f407-dual-track/track_a_cubemx_cmake --strict
-          uv run agent-mcu arch-check examples/stm32f407-dual-track/track_b_baremetal_reg --strict
-          uv run agent-mcu ioc-audit examples/stm32f407-dual-track/track_a_cubemx_cmake/stm32f407_pilot.ioc --hardware-spec examples/stm32f407-dual-track/hardware_spec.json --require-cmake --json
-          uv run agent-mcu cubemx-apply examples/stm32f407-dual-track/hardware_spec.json --out-dir examples/stm32f407-dual-track/track_a_cubemx_cmake --json
 
-  stm32f407-arm-gcc-cross-compile:
+  host-c-fsm-unit-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Arm GNU Toolchain, CMake, and Ninja
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install host GCC and uv deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc
+          uv sync --extra dev
+      - name: Run pure-C FSM host tests on STM32F407 pilot
+        run: uv run agent-mcu host-test examples/stm32f407-dual-track/track_b_baremetal_reg --json
+      - name: Run pure-C FSM host tests on ESP32-S3 pilot
+        run: uv run agent-mcu host-test examples/esp32s3-idf-pilot --json
+
+  mcu-static-and-config-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv deps
+        run: uv sync --extra dev
+      - name: Run architecture, CubeMX .ioc, ESP32 pinmap, and declarative HIL dry-run gates
+        run: |
+          uv run agent-mcu arch-check examples/stm32f407-dual-track/track_a_cubemx_cmake --strict
+          uv run agent-mcu arch-check examples/stm32f407-dual-track/track_b_baremetal_reg --strict
+          uv run agent-mcu arch-check examples/esp32s3-idf-pilot --strict
+          uv run agent-mcu ioc-audit examples/stm32f407-dual-track/track_a_cubemx_cmake/stm32f407_pilot.ioc --hardware-spec examples/stm32f407-dual-track/hardware_spec.json --require-cmake --json
+          uv run agent-mcu cubemx-apply examples/stm32f407-dual-track/hardware_spec.json --out-dir /tmp/cubemx_plan_out --json
+          uv run agent-mcu esp-pin-audit examples/esp32s3-idf-pilot/docs/pinmap.json --json
+          uv run agent-mcu hil-run examples/stm32f407-dual-track/track_b_baremetal_reg/mcu_flow.json --dry-run --evidence-dir /tmp/ev_stm32 --json
+          uv run agent-mcu hil-run examples/esp32s3-idf-pilot/mcu_flow.json --dry-run --evidence-dir /tmp/ev_esp32 --json
+
+  stm32f407-arm-gcc-and-size-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install Arm GNU Toolchain, CMake, Ninja, and uv deps
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi cmake ninja-build
-      - name: Cross-compile STM32F407ZET6 Track B bare-metal register firmware
+          uv sync --extra dev
+      - name: Cross-compile STM32F407ZET6 Track B bare-metal firmware (-Werror -fstack-usage)
         working-directory: examples/stm32f407-dual-track/track_b_baremetal_reg
         run: |
           cmake --preset Debug
           cmake --build --preset Debug
-      - name: Verify ELF vector table, register drivers, and Flash/RAM symbols
+      - name: Enforce zero-dependency ELF32 Flash/RAM + -fstack-usage stack gate
+        run: |
+          uv run agent-mcu size-gate \
+            --elf examples/stm32f407-dual-track/track_b_baremetal_reg/build/Debug/stm32f407_baremetal.elf \
+            --build-dir examples/stm32f407-dual-track/track_b_baremetal_reg/build/Debug \
+            --hardware-spec examples/stm32f407-dual-track/hardware_spec.json \
+            --json
+      - name: Verify ELF vector table, register drivers, and safety FSM symbols
         working-directory: examples/stm32f407-dual-track/track_b_baremetal_reg
         run: |
           test -f build/Debug/stm32f407_baremetal.elf
@@ -55,6 +97,7 @@ jobs:
           arm-none-eabi-nm build/Debug/stm32f407_baremetal.elf | grep -q "Drv_Clock_Init_168MHz"
           arm-none-eabi-nm build/Debug/stm32f407_baremetal.elf | grep -q "Drv_Usart1_Init"
           arm-none-eabi-nm build/Debug/stm32f407_baremetal.elf | grep -q "App_Init"
+          arm-none-eabi-nm build/Debug/stm32f407_baremetal.elf | grep -q "Safety_Step"
           arm-none-eabi-nm build/Debug/stm32f407_baremetal.elf | grep -q "Heartbeat_Step"
       - name: Upload built STM32F407 firmware artifacts
         uses: actions/upload-artifact@v4

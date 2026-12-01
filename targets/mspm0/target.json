@@ -1,0 +1,37 @@
+{
+  "id": "mspm0",
+  "name": "Texas Instruments MSPM0 (Cortex-M0+)",
+  "family": "MSPM0",
+  "arch": [
+    "ARMv6-M (Cortex-M0+)"
+  ],
+  "supported_series": [
+    "MSPM0G3507",
+    "MSPM0G3506",
+    "MSPM0L1306",
+    "MSPM0C1104"
+  ],
+  "toolchains": [
+    "Arm GNU Toolchain (arm-none-eabi-gcc) + CMake/Ninja",
+    "Keil MDK-ARM (UV4.exe) + TI MSPM0 DFP",
+    "TI Arm Clang (tiarmclang) + Code Composer Studio",
+    "TI SysConfig CLI (sysconfig_cli)"
+  ],
+  "probes": [
+    "SEGGER J-Link (SWD)",
+    "TI XDS110 (LaunchPad On-Board Debugger)",
+    "CMSIS-DAP / OpenOCD"
+  ],
+  "scaffold_tracks": [
+    "mspm0-baremetal"
+  ],
+  "templates": [
+    "hardware_spec.template.json"
+  ],
+  "fault_model": {
+    "architecture": "ARMv6-M",
+    "has_cfsr_hfsr": false,
+    "stack_frame_words": 8,
+    "notes": "Cortex-M0+ lacks CFSR/HFSR/MMFAR/BFAR; decode HardFault via ICSR.VECTACTIVE, EXC_RETURN (MSP vs PSP), stacked PC/LR/xPSR, and ELF addr2line."
+  }
+}

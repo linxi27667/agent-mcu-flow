@@ -1,0 +1,26 @@
+{
+  "project": "esp32s3_idf_pilot",
+  "track": "esp32-idf",
+  "mcu": "esp32s3",
+  "module": "ESP32-S3-WROOM-1-N16R8",
+  "wifi_enabled": true,
+  "octal_psram": true,
+  "clock": {
+    "xtal_mhz": 40,
+    "target_cpu_mhz": 240
+  },
+  "memory_budget": {
+    "flash_kb": 16384,
+    "ram_kb": 512,
+    "psram_kb": 8192,
+    "max_flash_pct": 85.0,
+    "max_ram_pct": 85.0,
+    "max_func_stack_bytes": 512
+  },
+  "debug": {
+    "interface": "USB_SERIAL_JTAG",
+    "probe": "Built-in USB-Serial/JTAG or UART0",
+    "log_channel": "UART0_115200"
+  },
+  "pinmap_file": "docs/pinmap.json"
+}

@@ -52,7 +52,24 @@ def test_mcp_protocol_initialize_list_and_call() -> None:
     listed = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert listed is not None
     names = {t["name"] for t in listed["result"]["tools"]}
-    assert {"mcu_detect_env", "mcu_svd_query", "mcu_clock_check", "mcu_fault_decode", "mcu_ioc_audit", "mcu_cubemx_apply", "mcu_arch_check"} <= names
+    assert {
+        "mcu_detect_env",
+        "mcu_probe_list",
+        "mcu_svd_query",
+        "mcu_svd_read",
+        "mcu_clock_check",
+        "mcu_fault_decode",
+        "mcu_ioc_audit",
+        "mcu_cubemx_apply",
+        "mcu_esp_pin_audit",
+        "mcu_esp_fault_decode",
+        "mcu_arch_check",
+        "mcu_size_gate",
+        "mcu_host_test",
+        "mcu_log_analyze",
+        "mcu_hil_run",
+        "mcu_scaffold",
+    } <= names
 
     called = handle_jsonrpc_message({
         "jsonrpc": "2.0",

@@ -1,0 +1,9 @@
+{
+  "sources": [
+    "application/heartbeat.c",
+    "application/safety_fsm.c"
+  ],
+  "defines": [
+    "FSM_ENABLE_HOST_PRINTF"
+  ]
+}

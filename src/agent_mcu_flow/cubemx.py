@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -239,24 +240,127 @@ def render_ioc_markdown(parsed: dict[str, Any], issues: list[dict[str, str]]) ->
     return "\n".join(lines) + "\n"
 
 
+_CUBEMX_ERROR_RE = re.compile(r"(?:\bKO\b|Exception|Cannot load|Error:|ERROR:|FAIL)")
+
+
+def check_cubemx_output_errors(stdout: str, stderr: str) -> list[str]:
+    """Inspect STM32CubeMX CLI stdout/stderr for failure tokens even when returncode is 0."""
+    combined = f"{stdout or ''}\n{stderr or ''}"
+    return [line.strip() for line in combined.splitlines() if line.strip() and _CUBEMX_ERROR_RE.search(line)]
+
+
+def diff_ioc(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Compare two parse_ioc() snapshots across toolchain, clock, enabled_ips, and pins."""
+    before_tc = str(before.get("mcu", {}).get("toolchain", ""))
+    after_tc = str(after.get("mcu", {}).get("toolchain", ""))
+    toolchain_diff = {"before": before_tc, "after": after_tc} if before_tc != after_tc else None
+
+    before_clk = before.get("clock", {})
+    after_clk = after.get("clock", {})
+    clock_changes: dict[str, dict[str, Any]] = {}
+    for key in sorted(set(before_clk) | set(after_clk)):
+        bv = before_clk.get(key)
+        av = after_clk.get(key)
+        if bv != av:
+            clock_changes[key] = {"before": bv, "after": av}
+
+    before_ips = set(before.get("enabled_ips", []))
+    after_ips = set(after.get("enabled_ips", []))
+    ips_diff = {
+        "added": sorted(after_ips - before_ips),
+        "removed": sorted(before_ips - after_ips),
+    }
+
+    before_pins = {p["pin"].upper(): p for p in before.get("pins", []) if p.get("pin")}
+    after_pins = {p["pin"].upper(): p for p in after.get("pins", []) if p.get("pin")}
+    added_pins = [after_pins[k] for k in sorted(set(after_pins) - set(before_pins))]
+    removed_pins = [before_pins[k] for k in sorted(set(before_pins) - set(after_pins))]
+    changed_pins: list[dict[str, Any]] = []
+    for k in sorted(set(before_pins) & set(after_pins)):
+        bp = before_pins[k]
+        ap = after_pins[k]
+        changes: dict[str, dict[str, Any]] = {}
+        for attr in ("signal", "label", "mode", "pull", "speed", "init_state"):
+            bv = bp.get(attr, "")
+            av = ap.get(attr, "")
+            if bv != av:
+                changes[attr] = {"before": bv, "after": av}
+        if changes:
+            changed_pins.append({"pin": k, "changes": changes})
+
+    has_changes = bool(
+        toolchain_diff is not None
+        or clock_changes
+        or ips_diff["added"]
+        or ips_diff["removed"]
+        or added_pins
+        or removed_pins
+        or changed_pins
+    )
+    return {
+        "has_changes": has_changes,
+        "toolchain": toolchain_diff,
+        "clock": clock_changes,
+        "enabled_ips": ips_diff,
+        "pins": {
+            "added": added_pins,
+            "removed": removed_pins,
+            "changed": changed_pins,
+        },
+    }
+
+
+def _repo_base_ioc_dirs() -> list[Path]:
+    repo_root = Path(__file__).resolve().parents[2]
+    return [
+        repo_root / "targets" / "stm32" / "base-ioc",
+        repo_root / "templates" / "base-ioc",
+    ]
+
+
 def _repo_base_ioc_dir() -> Path:
-    return Path(__file__).resolve().parents[2] / "templates" / "base-ioc"
+    dirs = _repo_base_ioc_dirs()
+    for folder in dirs:
+        if folder.is_dir():
+            return folder
+    return dirs[0]
 
 
 def find_golden_base_ioc(mcu: str, hse_mhz: float, sysclk_mhz: float, search_dir: Path | None = None) -> Path | None:
-    folder = search_dir or _repo_base_ioc_dir()
-    if not folder.is_dir():
+    folders = [search_dir] if search_dir is not None else _repo_base_ioc_dirs()
+    candidates: list[tuple[Path, str]] = []
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for ioc in sorted(folder.glob("*.ioc")):
+            candidates.append((ioc.resolve(), ioc.stem.upper()))
+    if not candidates:
         return None
+
     mcu_key = re.sub(r"[^A-Za-z0-9]", "", mcu).upper()
-    hse_tag = f"HSE{int(round(hse_mhz))}"
-    sys_tag = f"{int(round(sysclk_mhz))}MHZ"
-    for ioc in sorted(folder.glob("*.ioc")):
-        up = ioc.stem.upper()
-        if mcu_key[:9] in up and hse_tag in up and sys_tag in up:
-            return ioc.resolve()
-    for ioc in sorted(folder.glob("*.ioc")):
-        if mcu_key[:9] in ioc.stem.upper():
-            return ioc.resolve()
+    if not mcu_key:
+        return None
+    chip_prefix = mcu_key[:9]
+    family_prefix = mcu_key[:7] if len(mcu_key) >= 7 else ""
+    hse_re = re.compile(rf"(?:^|[^A-Z0-9])HSE{int(round(hse_mhz))}(?:$|[^0-9])")
+    sys_re = re.compile(rf"(?:^|[^0-9]){int(round(sysclk_mhz))}MHZ(?:$|[^A-Z0-9])")
+
+    checks = [
+        lambda up: len(mcu_key) > 9 and mcu_key in up and bool(hse_re.search(up)) and bool(sys_re.search(up)),
+        lambda up: chip_prefix in up and bool(hse_re.search(up)) and bool(sys_re.search(up)),
+        lambda up: chip_prefix in up and bool(hse_re.search(up)),
+        lambda up: chip_prefix in up,
+    ]
+    if family_prefix:
+        checks.extend([
+            lambda up: family_prefix in up and bool(hse_re.search(up)) and bool(sys_re.search(up)),
+            lambda up: family_prefix in up,
+        ])
+
+    for predicate in checks:
+        for ioc_path, stem_up in candidates:
+            if predicate(stem_up):
+                return ioc_path
     return None
 
 
@@ -353,6 +457,7 @@ def apply_cubemx_spec(
     toolchain: str = "CMake",
     execute: bool = False,
     cubemx_exe: str | None = None,
+    diff: bool = False,
 ) -> dict[str, Any]:
     spec_p = Path(spec_path).resolve()
     spec = json.loads(spec_p.read_text(encoding="utf-8-sig"))
@@ -372,29 +477,62 @@ def apply_cubemx_spec(
     plan["script_file"] = str(script_out)
     plan["executed"] = False
 
+    out_ioc = Path(plan["output_ioc"])
     if not execute:
+        if diff and out_ioc.is_file() and chosen_base is not None and chosen_base.is_file():
+            plan["ioc_diff"] = diff_ioc(parse_ioc(chosen_base), parse_ioc(out_ioc))
         return plan
 
     exe = cubemx_exe or detect_environment(out_p)["tools"].get("stm32cubemx")
     if not exe:
         raise FileNotFoundError("STM32CubeMX executable not found; pass --cubemx-exe or run with plan-only mode")
 
+    before_parsed: dict[str, Any] | None = None
+    bak_ioc: Path | None = None
+    if out_ioc.is_file():
+        before_parsed = parse_ioc(out_ioc)
+        bak_ioc = out_ioc.with_name(f"{out_ioc.name}.bak")
+        shutil.copy2(out_ioc, bak_ioc)
+
+    def _restore_backup() -> None:
+        if bak_ioc is not None and bak_ioc.is_file():
+            shutil.copy2(bak_ioc, out_ioc)
+            bak_ioc.unlink(missing_ok=True)
+
     cube_dir = Path(exe).resolve().parent
     jre_java = cube_dir / "jre" / "bin" / "java.exe"
-    with tempfile.TemporaryDirectory(prefix="amf-cubemx-") as tmp:
-        tmp_script = Path(tmp) / "apply.txt"
-        tmp_script.write_text(plan["script"], encoding="ascii", errors="ignore")
-        cmd = [str(jre_java), "-jar", str(exe), "-q", str(tmp_script)] if jre_java.is_file() else [str(exe), "-q", str(tmp_script)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        if proc.returncode != 0:
-            raise RuntimeError(f"STM32CubeMX CLI failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+    try:
+        with tempfile.TemporaryDirectory(prefix="amf-cubemx-") as tmp:
+            tmp_script = Path(tmp) / "apply.txt"
+            tmp_script.write_text(plan["script"], encoding="ascii", errors="ignore")
+            cmd = [str(jre_java), "-jar", str(exe), "-q", str(tmp_script)] if jre_java.is_file() else [str(exe), "-q", str(tmp_script)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except Exception as exc:
+        _restore_backup()
+        raise RuntimeError(f"STM32CubeMX CLI execution error: {exc}") from exc
+
+    output_errors = check_cubemx_output_errors(proc.stdout, proc.stderr)
+    if proc.returncode != 0 or output_errors:
+        _restore_backup()
+        header = f"STM32CubeMX CLI failed (rc={proc.returncode}"
+        if output_errors:
+            header += f"; errors={'; '.join(output_errors[:5])}"
+        header += ")"
+        tail = (f"{proc.stdout or ''}\n{proc.stderr or ''}").strip()[-800:]
+        raise RuntimeError(f"{header}:\n{tail}" if tail else header)
+
+    if bak_ioc is not None and bak_ioc.is_file():
+        bak_ioc.unlink(missing_ok=True)
 
     plan["executed"] = True
-    out_ioc = Path(plan["output_ioc"])
     if out_ioc.is_file():
         parsed = parse_ioc(out_ioc)
         issues = audit_ioc(parsed, spec, require_cmake=("cmake" in toolchain.lower()))
         snap_md = out_p / "docs" / "cubemx_snapshot.md"
         snap_md.write_text(render_ioc_markdown(parsed, issues), encoding="utf-8", newline="\n")
         plan["post_audit"] = {"errors": sum(1 for i in issues if i["level"] == "E"), "issues": issues, "snapshot_md": str(snap_md)}
+        if before_parsed is not None:
+            plan["ioc_diff"] = diff_ioc(before_parsed, parsed)
+        elif diff and chosen_base is not None and chosen_base.is_file():
+            plan["ioc_diff"] = diff_ioc(parse_ioc(chosen_base), parsed)
     return plan

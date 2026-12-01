@@ -15,6 +15,7 @@ add_executable(${PROJECT_NAME}.elf
     driver/drv_gpio_reg.c
     driver/drv_usart_reg.c
     application/heartbeat.c
+    application/safety_fsm.c
     application/app_entry.c
 )
 
@@ -30,6 +31,7 @@ target_compile_options(${PROJECT_NAME}.elf PRIVATE
     -ffreestanding
     -ffunction-sections
     -fdata-sections
+    -fstack-usage
     -Wall
     -Wextra
     -Werror

@@ -1,19 +1,21 @@
 ---
 name: agent-mcu-flow
-description: End-to-end AI MCU development and J-Link/SVD hardware closed-loop workflow for STM32 and ESP32. Use when starting MCU projects from CubeMX or bare-metal registers, auditing .ioc files against schematics, verifying clocks/registers via CMSIS-SVD, enforcing 3-layer C architecture, or decoding Cortex-M HardFaults.
+description: End-to-end AI multi-MCU development and Hardware-in-the-Loop (HIL) workflow for STM32, ESP32, MSPM0, and RISC-V. Use for scaffolding projects, declarative CubeMX CLI + .ioc auditing, ESP32 anti-bricking pin checks, pure-C host FSM tests, ELF32 + -fstack-usage size gates, J-Link/SVD clock & register verification, Cortex-M/ESP32 fault decoding, and mcu_flow.json closed-loop HIL runs.
 ---
 
-# agent-mcu-flow Skill
+# agent-mcu-flow Skill (v0.2.0)
 
-Drive embedded MCU engineering through deterministic CLI/MCP verification instead of guesswork:
+Drive embedded MCU engineering through deterministic CLI (`agent-mcu`) or stdio MCP (`agent-mcu mcp`, 16 tools) instead of guesswork:
 
-1. **Detect environment**: `agent-mcu detect <project_path>`
-2. **Freeze hardware truth**: maintain `docs/hardware_spec.json` (MCU, HSE, target SYSCLK, SWD pins, peripherals).
-3. **Bottom-up setup (choose track)**:
-   - **Track A (CubeMX + CMake)**: use golden base `.ioc` + `agent-mcu cubemx-apply <spec> --out-dir <dir>` (with `--execute` if CubeMX is installed), then verify with `agent-mcu ioc-audit`. Keep `Core/Src/main.c` limited to `App_Init()` / `App_Poll()`.
+1. **Discover environment & hardware**: `agent-mcu detect .` and `agent-mcu probe-list`.
+2. **Freeze hardware truth & safety**: maintain `docs/hardware_spec.json` (with `memory_budget`); for ESP32 run `agent-mcu esp-pin-audit`; for STM32 run `agent-mcu ioc-audit` or `agent-mcu cubemx-apply`.
+3. **Bottom-up setup**:
+   - **Track A (CubeMX+CMake / ESP-IDF)**: use golden `.ioc` bases (`targets/stm32/base-ioc/`) + `cubemx-apply` (keeping `Core/Src/main.c` limited to `App_Init()`/`App_Poll()`) or `sdkconfig.defaults` for ESP32.
    - **Track B (Bare-Metal Registers)**: always run `agent-mcu svd-query` before writing register code.
-4. **Static gate before flashing**: `agent-mcu arch-check <project_path> --strict`.
-5. **Hardware-in-the-Loop Bring-up**:
-   - Verify real clock tree & Flash wait states: `agent-mcu clock-check --device <MCU> --usb-serial <SN> --hse-mhz <MHz> --expect-sysclk-mhz <MHz> --strict-warnings`
-   - Assert peripheral registers: `agent-mcu svd-read --device <MCU> --usb-serial <SN> --svd <file.svd> -r ... -e ...`
-   - Triage crashes immediately: `agent-mcu fault-decode --device <MCU> --usb-serial <SN> --elf <firmware.elf>`
+4. **Shift-left software gates before flashing**:
+   - `agent-mcu arch-check . --strict` (3-layer boundaries + `SAFE001`/`MEM001`/`LOOP001`)
+   - `agent-mcu host-test .` (pure-C11 explicit FSM unit tests emitting `[FSM]` trace)
+   - `agent-mcu size-gate --elf <fw.elf> --build-dir <dir> --hardware-spec docs/hardware_spec.json`
+5. **Hardware-in-the-Loop closed loop**:
+   - Run `agent-mcu hil-run mcu_flow.json --confirm-output-safe` (or `--dry-run` without board) to execute build, size-gate, flash, `clock-check`, `svd-read`, log capture, `log-analyze`, and generate `manifest.json` + `report.md`.
+   - On any crash, run `agent-mcu fault-decode` (auto-adapts Cortex-M0+ vs M3/M4/M7/M33) or `agent-mcu esp-fault-decode`.

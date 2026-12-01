@@ -1,4 +1,4 @@
-"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow tools."""
+"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.2 tools."""
 from __future__ import annotations
 
 import json
@@ -7,10 +7,16 @@ from pathlib import Path
 from typing import Any
 
 from agent_mcu_flow import __version__
-from agent_mcu_flow.arch_check import scan_architecture
+from agent_mcu_flow.arch_check import run_cppcheck, scan_architecture
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
 from agent_mcu_flow.env_detect import detect_environment
-from agent_mcu_flow.scaffold import scaffold_project
+from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
+from agent_mcu_flow.hil_runner import run_hil_flow
+from agent_mcu_flow.host_test import run_host_tests
+from agent_mcu_flow.log_analyze import analyze_log
+from agent_mcu_flow.probes import list_probes
+from agent_mcu_flow.scaffold import SUPPORTED_TRACKS, scaffold_project
+from agent_mcu_flow.size_gate import evaluate_size_gate
 from agent_mcu_flow.svd import (
     JLinkCommanderBackend,
     JLinkGdbBackend,
@@ -26,10 +32,12 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "mcu_detect_env",
         "description": "Detect installed MCU toolchains (STM32CubeMX, CubeCLT, CMake, ARM-GCC/GDB, Keil, J-Link, ESP-IDF, probe-rs) and project files.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"project_path": {"type": "string", "default": "."}},
-        },
+        "inputSchema": {"type": "object", "properties": {"project_path": {"type": "string", "default": "."}}},
+    },
+    {
+        "name": "mcu_probe_list",
+        "description": "Enumerate connected J-Link probes (USB serials), ST-Link, probe-rs debuggers, and serial COM/tty ports with VID/PID classification.",
+        "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "mcu_svd_query",
@@ -81,7 +89,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mcu_fault_decode",
-        "description": "Decode ARM Cortex-M HardFault/BusFault/MemManage/UsageFault registers, PSP/MSP stacked frame, and optional ELF line symbols.",
+        "description": "Decode ARM Cortex-M HardFault/BusFault/MemManage/UsageFault (auto-adapts Cortex-M0/M0+/M23 vs M3/M4/M7/M33 via CPUID) with PSP/MSP stacked frame and optional ELF line resolution.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -89,6 +97,7 @@ TOOLS: list[dict[str, Any]] = [
                 "device": {"type": "string"},
                 "usb_serial": {"type": "string"},
                 "mock_json": {"type": "string"},
+                "core": {"type": "string"},
                 "elf": {"type": "string"},
             },
         },
@@ -109,7 +118,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mcu_cubemx_apply",
-        "description": "Compile declarative hardware_spec.json + golden base .ioc into an ST UM1718 CubeMX CLI script and optionally execute headlessly.",
+        "description": "Compile declarative hardware_spec.json + golden base .ioc into an ST UM1718 CubeMX CLI script and optionally execute headlessly with backup/rollback and diff.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -118,25 +127,103 @@ TOOLS: list[dict[str, Any]] = [
                 "base_ioc": {"type": "string"},
                 "toolchain": {"type": "string", "default": "CMake"},
                 "execute": {"type": "boolean", "default": False},
+                "diff": {"type": "boolean", "default": False},
             },
             "required": ["spec_path", "out_dir"],
         },
     },
     {
-        "name": "mcu_arch_check",
-        "description": "Verify 3-layer embedded C architecture boundaries (config/driver/application/task).",
+        "name": "mcu_esp_pin_audit",
+        "description": "Audit ESP32/S2/S3/C3/C6/P4 pinmap JSON for GPIO12 bricking traps, SPI Flash/PSRAM collisions, input-only misuse, ADC2+Wi-Fi conflicts, and strapping risks.",
         "inputSchema": {
             "type": "object",
-            "properties": {"root": {"type": "string", "default": "."}},
+            "properties": {"pinmap_path": {"type": "string"}, "pinmap": {"type": "object"}},
+        },
+    },
+    {
+        "name": "mcu_esp_fault_decode",
+        "description": "Decode ESP32 serial crash logs (Guru Meditation, Backtrace, Task Watchdog, Brownout, heap failure, stack canary, boot loops) with optional ELF addr2line.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "log_path": {"type": "string"},
+                "log_text": {"type": "string"},
+                "chip": {"type": "string", "default": "esp32s3"},
+                "elf": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "mcu_arch_check",
+        "description": "Verify 3-layer embedded C architecture boundaries and embedded safety rules (SAFE001/MEM001/LOOP001 + optional cppcheck).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "default": "."},
+                "cppcheck": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "mcu_size_gate",
+        "description": "Enforce Flash/RAM memory budgets from ELF32 section headers and GCC -fstack-usage (*.su) single-function stack bounds.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "elf_path": {"type": "string"},
+                "build_dir": {"type": "string"},
+                "hardware_spec": {"type": "string"},
+                "flash_kb": {"type": "number"},
+                "ram_kb": {"type": "number"},
+                "max_flash_pct": {"type": "number", "default": 85.0},
+                "max_ram_pct": {"type": "number", "default": 85.0},
+                "max_func_stack": {"type": "integer", "default": 512},
+                "forbid_dynamic_stack": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "mcu_host_test",
+        "description": "Compile and run native PC C11 unit tests under tests/host/ against pure-business application/ FSM sources.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_root": {"type": "string", "default": "."},
+                "compiler": {"type": "string"},
+                "test_dir": {"type": "string", "default": "tests/host"},
+            },
+        },
+    },
+    {
+        "name": "mcu_log_analyze",
+        "description": "Analyze RTT/serial logs to extract [BOOT] metadata, reconstruct [FSM] transition timelines/dwell times, and classify crashes/errors.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"log_path": {"type": "string"}, "log_text": {"type": "string"}},
+        },
+    },
+    {
+        "name": "mcu_hil_run",
+        "description": "Run a declarative mcu_flow.json closed-loop HIL verification pipeline and generate manifest.json + report.md.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "config_path": {"type": "string"},
+                "confirm_output_safe": {"type": "boolean", "default": False},
+                "dry_run": {"type": "boolean", "default": False},
+                "skip_hardware": {"type": "boolean", "default": False},
+                "evidence_dir": {"type": "string"},
+            },
+            "required": ["config_path"],
         },
     },
     {
         "name": "mcu_scaffold",
-        "description": "Scaffold a standardized STM32 CubeMX+CMake, STM32 Bare-Metal Register, or ESP-IDF project.",
+        "description": "Scaffold a standardized multi-MCU firmware project (STM32 CubeMX+CMake, STM32 Bare-Metal, ESP-IDF, or MSPM0 Bare-Metal).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "track": {"type": "string", "enum": ["stm32-cubemx-cmake", "stm32-baremetal-reg", "esp32-idf"]},
+                "track": {"type": "string", "enum": list(SUPPORTED_TRACKS)},
                 "out_dir": {"type": "string"},
                 "name": {"type": "string", "default": "mcu_firmware"},
                 "mcu": {"type": "string", "default": "STM32F407ZET6"},
@@ -162,6 +249,8 @@ def _make_backend(args: dict[str, Any]):
 def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "mcu_detect_env":
         return detect_environment(args.get("project_path", "."))
+    if name == "mcu_probe_list":
+        return list_probes()
     if name == "mcu_svd_query":
         svd = discover_svd(args.get("device"), args.get("svd"))
         if not svd:
@@ -179,7 +268,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             args["family"], _make_backend(args), hse_mhz=float(args.get("hse_mhz", 8.0)), expect_sysclk_mhz=args.get("expect_sysclk_mhz")
         )
     if name == "mcu_fault_decode":
-        return decode_cortex_m_fault(_make_backend(args), elf_path=args.get("elf"))
+        return decode_cortex_m_fault(_make_backend(args), elf_path=args.get("elf"), core=args.get("core"))
     if name == "mcu_ioc_audit":
         parsed = parse_ioc(args["ioc_path"])
         spec = json.loads(Path(args["hardware_spec"]).read_text(encoding="utf-8-sig")) if args.get("hardware_spec") else None
@@ -196,9 +285,59 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             base_ioc=args.get("base_ioc"),
             toolchain=args.get("toolchain", "CMake"),
             execute=bool(args.get("execute", False)),
+            diff=bool(args.get("diff", False)),
         )
+    if name == "mcu_esp_pin_audit":
+        pinmap = args.get("pinmap")
+        if pinmap is None and args.get("pinmap_path"):
+            pinmap = json.loads(Path(args["pinmap_path"]).read_text(encoding="utf-8-sig"))
+        if not isinstance(pinmap, dict):
+            raise ValueError("Provide pinmap_path or pinmap object")
+        return audit_esp32_pinmap(pinmap)
+    if name == "mcu_esp_fault_decode":
+        text = args.get("log_text")
+        if text is None and args.get("log_path"):
+            text = Path(args["log_path"]).read_text(encoding="utf-8-sig", errors="replace")
+        if text is None:
+            raise ValueError("Provide log_path or log_text")
+        return decode_esp32_fault(text, elf_path=args.get("elf"), chip=args.get("chip", "esp32s3"))
     if name == "mcu_arch_check":
-        return scan_architecture(args.get("root", "."))
+        rep = scan_architecture(args.get("root", "."))
+        if args.get("cppcheck"):
+            rep["cppcheck"] = run_cppcheck(args.get("root", "."))
+        return rep
+    if name == "mcu_size_gate":
+        budget: dict[str, Any] = {}
+        if args.get("hardware_spec"):
+            spec = json.loads(Path(args["hardware_spec"]).read_text(encoding="utf-8-sig"))
+            budget = dict(spec.get("memory_budget") or {})
+        return evaluate_size_gate(
+            elf_path=args.get("elf_path"),
+            build_dir=args.get("build_dir"),
+            flash_kb=args.get("flash_kb", budget.get("flash_kb")),
+            ram_kb=args.get("ram_kb", budget.get("ram_kb")),
+            max_flash_pct=float(args.get("max_flash_pct", budget.get("max_flash_pct", 85.0))),
+            max_ram_pct=float(args.get("max_ram_pct", budget.get("max_ram_pct", 85.0))),
+            max_func_stack=int(args.get("max_func_stack", budget.get("max_func_stack_bytes", 512))),
+            forbid_dynamic_stack=bool(args.get("forbid_dynamic_stack", True)),
+        )
+    if name == "mcu_host_test":
+        return run_host_tests(args.get("project_root", "."), compiler=args.get("compiler"), test_dir=args.get("test_dir", "tests/host"))
+    if name == "mcu_log_analyze":
+        text = args.get("log_text")
+        if text is None and args.get("log_path"):
+            text = Path(args["log_path"]).read_text(encoding="utf-8-sig", errors="replace")
+        if text is None:
+            raise ValueError("Provide log_path or log_text")
+        return analyze_log(text)
+    if name == "mcu_hil_run":
+        return run_hil_flow(
+            args["config_path"],
+            confirm_output_safe=bool(args.get("confirm_output_safe", False)),
+            dry_run=bool(args.get("dry_run", False)),
+            skip_hardware=bool(args.get("skip_hardware", False)),
+            evidence_dir=args.get("evidence_dir"),
+        )
     if name == "mcu_scaffold":
         return scaffold_project(
             track=args["track"],

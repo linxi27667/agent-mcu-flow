@@ -895,29 +895,131 @@ def resolve_addr2line(elf_path: str | None, address: int, addr2line_exe: str | N
     return None
 
 
-def decode_cortex_m_fault(backend: TargetBackend, *, elf_path: str | None = None, addr2line_exe: str | None = None) -> dict[str, Any]:
-    scb_addrs = {
-        "ICSR": 0xE000ED04, "VTOR": 0xE000ED08, "SHCSR": 0xE000ED24,
-        "CFSR": 0xE000ED28, "HFSR": 0xE000ED2C, "DFSR": 0xE000ED30,
-        "MMFAR": 0xE000ED34, "BFAR": 0xE000ED38, "AFSR": 0xE000ED3C,
-    }
-    scb = backend.read_words(list(scb_addrs.values()), halt=True)
-    core = backend.read_core_regs()
-    cfsr, hfsr = scb[scb_addrs["CFSR"]], scb[scb_addrs["HFSR"]]
-    findings = [
-        {"register": "CFSR", "flag": name, "meaning": desc} for bit, name, desc in CFSR_BITS if (cfsr >> bit) & 1
-    ] + [
-        {"register": "HFSR", "flag": name, "meaning": desc} for bit, name, desc in HFSR_BITS if (hfsr >> bit) & 1
-    ]
+CPUID_ADDR = 0xE000ED00
+ICSR_ADDR = 0xE000ED04
+VTOR_ADDR = 0xE000ED08
 
-    lr_val = core.get("LR", 0)
+CPUID_PARTNO_MAP: dict[int, str] = {
+    0xC20: "cortex-m0",
+    0xC60: "cortex-m0+",
+    0xC23: "cortex-m3",
+    0xC24: "cortex-m4",
+    0xC27: "cortex-m7",
+    0xD20: "cortex-m23",
+    0xD21: "cortex-m33",
+}
+
+NO_CONFIGURABLE_FAULT_CORES = frozenset({"cortex-m0", "cortex-m0+", "cortex-m23"})
+
+
+def _normalize_core_arch(core: str) -> str:
+    key = re.sub(r"[\s_]+", "-", core.strip().lower())
+    aliases = {
+        "m0": "cortex-m0",
+        "cm0": "cortex-m0",
+        "cortex-m0": "cortex-m0",
+        "m0+": "cortex-m0+",
+        "m0plus": "cortex-m0+",
+        "cm0+": "cortex-m0+",
+        "cortex-m0+": "cortex-m0+",
+        "cortex-m0plus": "cortex-m0+",
+        "cortex-m0-plus": "cortex-m0+",
+        "m3": "cortex-m3",
+        "cm3": "cortex-m3",
+        "cortex-m3": "cortex-m3",
+        "m4": "cortex-m4",
+        "cm4": "cortex-m4",
+        "cortex-m4": "cortex-m4",
+        "m7": "cortex-m7",
+        "cm7": "cortex-m7",
+        "cortex-m7": "cortex-m7",
+        "m23": "cortex-m23",
+        "cm23": "cortex-m23",
+        "cortex-m23": "cortex-m23",
+        "m33": "cortex-m33",
+        "cm33": "cortex-m33",
+        "cortex-m33": "cortex-m33",
+    }
+    return aliases.get(key, key)
+
+
+def detect_cortex_m_core(backend: TargetBackend, *, core: str | None = None) -> tuple[str, int | None]:
+    if core:
+        return _normalize_core_arch(core), None
+    try:
+        cpuid_val = backend.read_words([CPUID_ADDR], halt=True)[CPUID_ADDR]
+    except KeyError:
+        return "cortex-m4", None
+    partno = (cpuid_val >> 4) & 0xFFF
+    return CPUID_PARTNO_MAP.get(partno, "cortex-m4"), cpuid_val
+
+
+def decode_cortex_m_fault(
+    backend: TargetBackend,
+    *,
+    elf_path: str | None = None,
+    addr2line_exe: str | None = None,
+    core: str | None = None,
+) -> dict[str, Any]:
+    detected_core, cpuid_val = detect_cortex_m_core(backend, core=core)
+    has_cfg_fault_regs = detected_core not in NO_CONFIGURABLE_FAULT_CORES
+
+    scb_out: dict[str, str] = {}
+    if cpuid_val is not None:
+        scb_out["CPUID"] = f"0x{cpuid_val:08X}"
+
+    if has_cfg_fault_regs:
+        scb_addrs = {
+            "ICSR": ICSR_ADDR, "VTOR": VTOR_ADDR, "SHCSR": 0xE000ED24,
+            "CFSR": 0xE000ED28, "HFSR": 0xE000ED2C, "DFSR": 0xE000ED30,
+            "MMFAR": 0xE000ED34, "BFAR": 0xE000ED38, "AFSR": 0xE000ED3C,
+        }
+        scb = backend.read_words(list(scb_addrs.values()), halt=True)
+        for k, v in scb_addrs.items():
+            scb_out[k] = f"0x{scb[v]:08X}"
+        icsr = scb[ICSR_ADDR]
+        vtor_val: int | None = scb[VTOR_ADDR]
+        cfsr: int | None = scb[scb_addrs["CFSR"]]
+        hfsr: int | None = scb[scb_addrs["HFSR"]]
+        mmfar_val: int | None = scb[scb_addrs["MMFAR"]]
+        bfar_val: int | None = scb[scb_addrs["BFAR"]]
+        findings = [
+            {"register": "CFSR", "flag": name, "meaning": desc} for bit, name, desc in CFSR_BITS if (cfsr >> bit) & 1
+        ] + [
+            {"register": "HFSR", "flag": name, "meaning": desc} for bit, name, desc in HFSR_BITS if (hfsr >> bit) & 1
+        ]
+    else:
+        icsr = backend.read_words([ICSR_ADDR], halt=True)[ICSR_ADDR]
+        scb_out["ICSR"] = f"0x{icsr:08X}"
+        vtor_val = None
+        try:
+            vtor_val = backend.read_words([VTOR_ADDR], halt=False)[VTOR_ADDR]
+            scb_out["VTOR"] = f"0x{vtor_val:08X}"
+        except (KeyError, RuntimeError):
+            pass
+        cfsr = None
+        hfsr = None
+        mmfar_val = None
+        bfar_val = None
+        findings = []
+
+    core_regs = backend.read_core_regs()
+    vectactive = icsr & 0x1FF
+    if not has_cfg_fault_regs and vectactive == 3:
+        findings.append({
+            "register": "ICSR",
+            "flag": "HARDFAULT_ACTIVE",
+            "meaning": "HardFault active on ARMv6-M/Cortex-M0+; inspect stacked PC/LR",
+        })
+
+    lr_val = core_regs.get("LR", 0)
     in_exc = (lr_val & 0xF0000000) == 0xF0000000
     use_psp = in_exc and bool((lr_val >> 2) & 1)
-    stack_name = "PSP" if use_psp else ("MSP" if "MSP" in core else "SP")
-    sp_val = core.get(stack_name, core.get("SP"))
+    stack_name = "PSP" if use_psp else ("MSP" if "MSP" in core_regs else "SP")
+    sp_val = core_regs.get(stack_name, core_regs.get("SP"))
 
     stacked: dict[str, str] = {}
-    fault_pc, fault_lr = core.get("PC"), core.get("LR")
+    fault_pc, fault_lr = core_regs.get("PC"), core_regs.get("LR")
     if sp_val is not None and in_exc and (sp_val & 3) == 0 and sp_val >= 0x20000000:
         frame_addrs = [sp_val + i * 4 for i in range(8)]
         try:
@@ -939,19 +1041,21 @@ def decode_cortex_m_fault(backend: TargetBackend, *, elf_path: str | None = None
             symbols["fault_lr"] = sym
 
     return {
-        "scb": {k: f"0x{scb[v]:08X}" for k, v in scb_addrs.items()},
-        "vectactive": scb[scb_addrs["ICSR"]] & 0x1FF,
-        "vtor": f"0x{scb[scb_addrs['VTOR']]:08X}",
-        "mmfar_valid": bool((cfsr >> 7) & 1),
-        "mmfar": f"0x{scb[scb_addrs['MMFAR']]:08X}",
-        "bfar_valid": bool((cfsr >> 15) & 1),
-        "bfar": f"0x{scb[scb_addrs['BFAR']]:08X}",
-        "core_regs": {k: f"0x{v:08X}" for k, v in core.items()},
+        "core_arch": detected_core,
+        "has_configurable_fault_regs": has_cfg_fault_regs,
+        "scb": scb_out,
+        "vectactive": vectactive,
+        "vtor": f"0x{vtor_val:08X}" if vtor_val is not None else None,
+        "mmfar_valid": bool((cfsr >> 7) & 1) if cfsr is not None else False,
+        "mmfar": f"0x{mmfar_val:08X}" if mmfar_val is not None else None,
+        "bfar_valid": bool((cfsr >> 15) & 1) if cfsr is not None else False,
+        "bfar": f"0x{bfar_val:08X}" if bfar_val is not None else None,
+        "core_regs": {k: f"0x{v:08X}" for k, v in core_regs.items()},
         "in_exception": in_exc,
         "stack_used": stack_name,
         "stacked_frame": stacked,
         "fault_pc": f"0x{fault_pc:08X}" if fault_pc is not None else None,
         "symbols": symbols,
         "findings": findings,
-        "has_fault": bool(cfsr or hfsr),
+        "has_fault": bool(cfsr or hfsr) if has_cfg_fault_regs else (vectactive == 3),
     }

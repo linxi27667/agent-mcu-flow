@@ -7,6 +7,13 @@
     "apb1_mhz": 42,
     "apb2_mhz": 84
   },
+  "memory_budget": {
+    "flash_kb": 512,
+    "ram_kb": 128,
+    "max_flash_pct": 85.0,
+    "max_ram_pct": 85.0,
+    "max_func_stack_bytes": 512
+  },
   "debug": {
     "interface": "SWD",
     "probe": "J-Link",

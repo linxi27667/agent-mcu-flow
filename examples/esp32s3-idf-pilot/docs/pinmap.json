@@ -1,0 +1,79 @@
+{
+  "variant": "esp32s3",
+  "module": "ESP32-S3-WROOM-1-N16R8",
+  "wifi_enabled": true,
+  "octal_psram": true,
+  "notes": "Zero-conflict pinmap: avoids SPI Flash (GPIO26-32), Octal PSRAM (GPIO33-37), strapping pins (GPIO0/3/45/46), and ADC2+Wi-Fi conflicts (GPIO11-20).",
+  "pins": [
+    {
+      "gpio": 4,
+      "name": "BUS_CURRENT_SNS",
+      "bus": "adc",
+      "direction": "input",
+      "notes": "ADC1_CH3 — safe with Wi-Fi enabled"
+    },
+    {
+      "gpio": 5,
+      "name": "ESTOP_IN",
+      "bus": "gpio",
+      "direction": "input",
+      "pull": "up",
+      "notes": "Active-low emergency stop input"
+    },
+    {
+      "gpio": 6,
+      "name": "RELAY_OUT",
+      "bus": "gpio",
+      "direction": "output",
+      "init_state": "low",
+      "notes": "Safety actuator output, fail-safe LOW at reset"
+    },
+    {
+      "gpio": 7,
+      "name": "LED_RUN",
+      "bus": "gpio",
+      "direction": "output",
+      "init_state": "low"
+    },
+    {
+      "gpio": 8,
+      "name": "I2C0_SDA",
+      "bus": "i2c",
+      "direction": "inout",
+      "pull": "up"
+    },
+    {
+      "gpio": 9,
+      "name": "I2C0_SCL",
+      "bus": "i2c",
+      "direction": "inout",
+      "pull": "up"
+    },
+    {
+      "gpio": 17,
+      "name": "UART1_TX",
+      "bus": "uart",
+      "direction": "output"
+    },
+    {
+      "gpio": 18,
+      "name": "UART1_RX",
+      "bus": "uart",
+      "direction": "input",
+      "pull": "up"
+    },
+    {
+      "gpio": 43,
+      "name": "CONSOLE_TX",
+      "bus": "uart0",
+      "direction": "output"
+    },
+    {
+      "gpio": 44,
+      "name": "CONSOLE_RX",
+      "bus": "uart0",
+      "direction": "input",
+      "pull": "up"
+    }
+  ]
+}

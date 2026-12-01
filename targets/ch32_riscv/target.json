@@ -1,0 +1,28 @@
+{
+  "id": "ch32_riscv",
+  "name": "WCH CH32V Series (QingKe RISC-V)",
+  "family": "CH32V",
+  "arch": [
+    "RISC-V RV32EC (QingKe V2A — CH32V003)",
+    "RISC-V RV32IMAC (QingKe V4B/V4F — CH32V203/CH32V307)"
+  ],
+  "supported_series": [
+    "CH32V003",
+    "CH32V203",
+    "CH32V307"
+  ],
+  "toolchains": [
+    "riscv-none-elf-gcc + CMake/Ninja",
+    "MounRiver Studio (MRS) GCC Toolchain"
+  ],
+  "probes": [
+    "WCH-LinkE (wlink CLI / OpenOCD-WCH SDI 1-wire or 2-wire SWD)"
+  ],
+  "scaffold_tracks": [],
+  "extension_status": "community-template",
+  "fault_model": {
+    "architecture": "RISC-V",
+    "csrs": ["mcause", "mepc", "mtval", "mstatus"],
+    "notes": "Inspect mcause/mepc/mtval via OpenOCD or wlink GDB server, then resolve mepc with riscv-none-elf-addr2line."
+  }
+}
