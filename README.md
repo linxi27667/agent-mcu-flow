@@ -6,11 +6,12 @@
 
 **AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`) + 16-tool stdio MCP server (`agent-mcu mcp`), pluggable single-`main` target packs (`targets/<mcu>/`), declarative STM32CubeMX CLI automation, CMSIS-SVD register/clock/HardFault verification, ELF32 + `-fstack-usage` memory/stack gate, pure-C host FSM unit tests, and declarative `mcu_flow.json` closed-loop execution.
 
-Part of the `agent-*` cross-surface automation suite:
-- [`agent-browser-bridge`](https://github.com/linxi27667/agent-browser-bridge) — Browser CDP automation
+Part of the `agent-*` cross-surface & hardware-to-firmware automation suite:
+- [`agent-eda-flow`](https://github.com/linxi27667/agent-eda-flow) — EasyEDA Pro schematic, 13 EMC circuit blocks & 4-layer PCB / MCU handoff automation
+- **`agent-mcu-flow`** — Embedded MCU firmware & J-Link/SVD/ESP-IDF hardware closed-loop automation
+- [`agent-browser-bridge`](https://github.com/linxi27667/agent-browser-bridge) — Browser CDP & semantic snapshot automation
 - [`agent-desktop`](https://github.com/linxi27667/agent-desktop) — Windows UIA/vision desktop automation
 - [`agent-mobile-auto`](https://github.com/linxi27667/agent-mobile-auto) — Android/iOS mobile automation
-- **`agent-mcu-flow`** — Embedded MCU firmware & J-Link/SVD/ESP-IDF hardware closed-loop automation
 
 ---
 
