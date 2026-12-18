@@ -61,6 +61,12 @@ jobs:
           uv run agent-mcu esp-pin-audit examples/esp32s3-idf-pilot/docs/pinmap.json --json
           uv run agent-mcu hil-run examples/stm32f407-dual-track/track_b_baremetal_reg/mcu_flow.json --dry-run --evidence-dir /tmp/ev_stm32 --json
           uv run agent-mcu hil-run examples/esp32s3-idf-pilot/mcu_flow.json --dry-run --evidence-dir /tmp/ev_esp32 --json
+          uv run agent-mcu scaffold --track stm32-cubemx-dual --out /tmp/dual_pilot --name dual_fw --mcu STM32F407ZET6 --json
+          uv run agent-mcu repo-hygiene /tmp/dual_pilot --json
+          uv run agent-mcu arch-check /tmp/dual_pilot/app/user --strict --explicit-style --json
+          uv run agent-mcu pin-audit /tmp/dual_pilot/docs/hardware_spec.json /tmp/dual_pilot/app/user/config/board_pins.h --json
+          uv run agent-mcu host-test /tmp/dual_pilot --json
+          uv run agent-mcu hil-run /tmp/dual_pilot/mcu_flow.json --dry-run --evidence-dir /tmp/ev_dual --json
 
   stm32f407-arm-gcc-and-size-gate:
     runs-on: ubuntu-latest

@@ -1,6 +1,6 @@
 [project]
 name = "agent-mcu-flow"
-version = "0.2.0"
+version = "0.3.0"
 description = "AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow engine (STM32, ESP32, MSPM0, CH32): declarative CubeMX CLI + golden clock bases, zero-dep CMSIS-SVD/clock/HardFault engine, ELF32 + -fstack-usage size gate, host C FSM tests, declarative HIL runner, and stdio MCP server."
 readme = "README.md"
 license = { text = "MIT" }

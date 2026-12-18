@@ -43,6 +43,122 @@ def _float_or_none(val: str | None) -> float | None:
         return None
 
 
+_SYSTEM_EXCEPTIONS = {
+    "HARDFAULT_IRQN",
+    "BUSFAULT_IRQN",
+    "MEMORYMANAGEMENT_IRQN",
+    "USAGEFAULT_IRQN",
+    "NONMASKABLEINT_IRQN",
+    "SVCALL_IRQN",
+    "DEBUGMONITOR_IRQN",
+    "PENDSV_IRQN",
+    "SYSTICK_IRQN",
+}
+
+
+def _normalize_pin_signal(sig: str) -> str:
+    up = sig.strip().upper()
+    up = re.sub(r"^ADC[123X]_IN(\d+)$", r"ADC_IN\1", up)
+    up = re.sub(r"^DAC\d*_OUT(\d+)$", r"DAC_OUT\1", up)
+    up = up.replace("DEBUG_JTMS-SWDIO", "SYS_JTMS-SWDIO")
+    up = up.replace("DEBUG_JTCK-SWCLK", "SYS_JTCK-SWCLK")
+    return up
+
+
+def _signals_match(spec_sig: str, ioc_sig: str) -> bool:
+    exp = spec_sig.strip().upper()
+    act = ioc_sig.strip().upper()
+    if not exp or not act:
+        return True
+    if exp in act or act in exp:
+        return True
+    exp_n = _normalize_pin_signal(exp)
+    act_n = _normalize_pin_signal(act)
+    return exp_n == act_n or exp_n in act_n or act_n in exp_n
+
+
+def _parse_int_or_none(val: str | None) -> int | None:
+    if val is None or not str(val).strip():
+        return None
+    try:
+        return int(str(val).strip())
+    except ValueError:
+        return None
+
+
+def _parse_dma_requests(props: dict[str, str]) -> list[dict[str, str | int]]:
+    req_indices: list[tuple[int, str]] = []
+    for k, v in props.items():
+        m = re.match(r"^Dma\.Request(\d+)$", k)
+        if m and v:
+            req_indices.append((int(m.group(1)), v.strip()))
+    req_indices.sort(key=lambda item: item[0])
+
+    requests: list[dict[str, str | int]] = []
+    for idx, req_name in req_indices:
+        prefix = f"Dma.{req_name}.{idx}."
+        requests.append({
+            "index": idx,
+            "request": req_name,
+            "instance": props.get(f"{prefix}Instance", ""),
+            "direction": props.get(f"{prefix}Direction", ""),
+            "mode": props.get(f"{prefix}Mode", ""),
+            "priority": props.get(f"{prefix}Priority", ""),
+            "mem_inc": props.get(f"{prefix}MemInc", ""),
+            "periph_inc": props.get(f"{prefix}PeriphInc", ""),
+            "fifo_mode": props.get(f"{prefix}FIFOMode", ""),
+        })
+    return requests
+
+
+def _parse_nvic_irqs(props: dict[str, str]) -> list[dict[str, Any]]:
+    irqs: list[dict[str, Any]] = []
+    for k, v in sorted(props.items()):
+        m = re.match(r"^NVIC\.([A-Za-z0-9_]+_IRQn)$", k)
+        if not m:
+            continue
+        irq_name = m.group(1)
+        parts = [p.strip() for p in v.split(":")]
+        enabled = len(parts) >= 1 and parts[0].lower() == "true"
+        preempt = _parse_int_or_none(parts[1]) if len(parts) >= 2 else None
+        sub = _parse_int_or_none(parts[2]) if len(parts) >= 3 else None
+        uses_rtos = (parts[9].lower() == "true") if len(parts) >= 10 else None
+        irqs.append({
+            "irq": irq_name,
+            "enabled": enabled,
+            "preempt_priority": preempt,
+            "sub_priority": sub,
+            "uses_freertos_api": uses_rtos,
+        })
+    return irqs
+
+
+def _parse_freertos_info(props: dict[str, str], ips: list[str]) -> dict[str, Any]:
+    enabled = ("FREERTOS" in ips) or any(k.startswith("FREERTOS.") for k in props)
+    mem_alloc = props.get("FREERTOS.MEMORY_ALLOCATION", "")
+    static_cfg = props.get("FREERTOS.configSUPPORT_STATIC_ALLOCATION", "")
+    static_alloc = (static_cfg == "1") or (mem_alloc in {"1", "2"})
+    max_sys = _parse_int_or_none(props.get("FREERTOS.configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY"))
+    hal_tb = (
+        props.get("NVIC.TimeBaseIP")
+        or props.get("NVIC.TimeBase")
+        or props.get("SYS.TimebaseSource")
+        or props.get("SYS.Mode")
+        or ""
+    )
+    return {
+        "enabled": enabled,
+        "memory_allocation": mem_alloc,
+        "static_allocation": static_alloc,
+        "total_heap_size": _parse_int_or_none(props.get("FREERTOS.configTOTAL_HEAP_SIZE")),
+        "check_stack_overflow": props.get("FREERTOS.configCHECK_FOR_STACK_OVERFLOW", ""),
+        "use_malloc_failed_hook": props.get("FREERTOS.configUSE_MALLOC_FAILED_HOOK", ""),
+        "max_syscall_interrupt_priority": max_sys if max_sys is not None else 5,
+        "hal_timebase": hal_tb,
+        "timebase_irq": props.get("NVIC.TimeBase", ""),
+    }
+
+
 def parse_ioc(ioc_path: str | Path) -> dict[str, Any]:
     path = Path(ioc_path).resolve()
     props = load_ioc_properties(path)
@@ -120,10 +236,13 @@ def parse_ioc(ioc_path: str | Path) -> dict[str, Any]:
         ("SYS_JTMS-SWDIO" in swd_signals and "SYS_JTCK-SWCLK" in swd_signals)
         or ("DEBUG_JTMS-SWDIO" in swd_signals and "DEBUG_JTCK-SWCLK" in swd_signals)
     )
+    raw_under_root = props.get("ProjectManager.UnderRoot", "").strip().lower()
+    under_root: bool | None = True if raw_under_root == "true" else (False if raw_under_root == "false" else None)
 
     return {
         "ioc_file": str(path),
         "project_name": project_name,
+        "project_under_root": under_root,
         "mcu": {
             "name": mcu_name,
             "user_name": mcu_user,
@@ -137,6 +256,9 @@ def parse_ioc(ioc_path: str | Path) -> dict[str, Any]:
         "swd_enabled": has_swd,
         "enabled_ips": ips,
         "pins": pins,
+        "dma_requests": _parse_dma_requests(props),
+        "nvic_irqs": _parse_nvic_irqs(props),
+        "freertos": _parse_freertos_info(props, ips),
     }
 
 
@@ -150,17 +272,99 @@ def _mcu_matches(spec_mcu: str, ioc_mcu: str) -> bool:
     return i.startswith(s) or s.startswith(i) or bool(re.match(i_pat, s)) or bool(re.match(s_pat, i))
 
 
+def _is_timebase_irq(irq_name: str, freertos_info: dict[str, Any]) -> bool:
+    up = irq_name.upper()
+    tb_irq = str(freertos_info.get("timebase_irq") or "").strip().upper()
+    if tb_irq and up == tb_irq:
+        return True
+    hal_tb = str(freertos_info.get("hal_timebase") or "").strip().upper()
+    m_tim = re.search(r"\b(TIM\d+)\b", hal_tb)
+    if m_tim:
+        tim_prefix = m_tim.group(1)
+        if up.startswith(f"{tim_prefix}_") or up == f"{tim_prefix}_IRQN":
+            return True
+    return False
+
+
 def audit_ioc(
     parsed: dict[str, Any],
     spec: dict[str, Any] | None = None,
     *,
     require_cmake: bool = False,
+    require_under_root: bool = False,
 ) -> list[dict[str, str]]:
     issues: list[dict[str, str]] = []
     if not parsed["swd_enabled"]:
         issues.append({"level": "E", "code": "SWD001", "message": "SWD (PA13/PA14) not enabled in .ioc; flashing may lock out debugger"})
     if require_cmake and "cmake" not in parsed["mcu"]["toolchain"].lower():
         issues.append({"level": "E", "code": "TOOL001", "message": f"Toolchain is '{parsed['mcu']['toolchain']}', expected CMake"})
+    if require_under_root and parsed.get("project_under_root") is not True:
+        issues.append({
+            "level": "E",
+            "code": "IOC001",
+            "message": f"ProjectManager.UnderRoot is {parsed.get('project_under_root')}; expected true to prevent nested CubeMX directories",
+        })
+
+    # DMA stream/channel collision check
+    seen_dma: dict[str, str] = {}
+    for dma in parsed.get("dma_requests", []):
+        inst = str(dma.get("instance") or "").strip()
+        req = str(dma.get("request") or "").strip()
+        if not inst:
+            continue
+        if inst in seen_dma and seen_dma[inst] != req:
+            issues.append({
+                "level": "E",
+                "code": "DMA001",
+                "message": f"DMA stream/channel conflict on {inst}: shared by {seen_dma[inst]} and {req}",
+            })
+        else:
+            seen_dma[inst] = req
+
+    # FreeRTOS NVIC priority & safety hook audit
+    rtos = parsed.get("freertos") or {}
+    if rtos.get("enabled"):
+        max_sys = int(rtos.get("max_syscall_interrupt_priority", 5))
+        for irq_info in parsed.get("nvic_irqs", []):
+            if not irq_info.get("enabled"):
+                continue
+            irq_name = str(irq_info.get("irq") or "")
+            if irq_name.upper() in _SYSTEM_EXCEPTIONS or _is_timebase_irq(irq_name, rtos):
+                continue
+            preempt = irq_info.get("preempt_priority")
+            if preempt is not None and int(preempt) < max_sys:
+                issues.append({
+                    "level": "E",
+                    "code": "NVIC001",
+                    "message": (
+                        f"IRQ {irq_name} preempt priority {preempt} < FreeRTOS "
+                        f"configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY ({max_sys}); ISR FreeRTOS API calls may corrupt kernel"
+                    ),
+                })
+
+        stk_chk = str(rtos.get("check_stack_overflow") or "").strip()
+        if stk_chk in {"", "0", "Disabled", "NONE"}:
+            issues.append({
+                "level": "W",
+                "code": "RTOS001",
+                "message": "FreeRTOS configCHECK_FOR_STACK_OVERFLOW is disabled; enable Option2 (2) for safety hook protection",
+            })
+        mem_alloc = str(rtos.get("memory_allocation") or "").strip()
+        malloc_hook = str(rtos.get("use_malloc_failed_hook") or "").strip()
+        if mem_alloc != "1" and malloc_hook in {"", "0", "Disabled", "NONE"}:
+            issues.append({
+                "level": "W",
+                "code": "RTOS001",
+                "message": "FreeRTOS dynamic heap enabled without configUSE_MALLOC_FAILED_HOOK=1",
+            })
+        hal_tb = str(rtos.get("hal_timebase") or "")
+        if "SYSTICK" in hal_tb.upper():
+            issues.append({
+                "level": "W",
+                "code": "RTOS002",
+                "message": "HAL timebase uses SysTick alongside FreeRTOS; dedicate a hardware timer (e.g. TIM6) to avoid tick contention",
+            })
+
     if not spec:
         return issues
 
@@ -187,7 +391,7 @@ def audit_ioc(
             continue
         exp_sig = str(sp.get("signal", "")).upper()
         act_sig = str(actual.get("signal", "")).upper()
-        if exp_sig and act_sig and exp_sig not in act_sig and act_sig not in exp_sig:
+        if exp_sig and act_sig and not _signals_match(exp_sig, act_sig):
             issues.append({"level": "E", "code": "PIN002", "message": f"Pin {pin} signal conflict: spec={exp_sig} vs .ioc={act_sig}"})
         exp_lbl = str(sp.get("label", ""))
         act_lbl = str(actual.get("label", ""))
@@ -231,6 +435,31 @@ def render_ioc_markdown(parsed: dict[str, Any], issues: list[dict[str, str]]) ->
     for p in parsed["pins"]:
         extra = " / ".join(x for x in (p.get("mode", ""), p.get("pull", ""), p.get("init_state", "")) if x)
         lines.append(f"| `{p['pin']}` | `{p.get('signal', '')}` | `{p.get('label', '')}` | {extra} |")
+
+    dma_reqs = parsed.get("dma_requests") or []
+    if dma_reqs:
+        lines += [
+            "",
+            "## 3b. DMA Requests",
+            "",
+            "| Request | Instance | Direction | Mode | Priority |",
+            "|---|---|---|---|---|",
+        ]
+        for d in dma_reqs:
+            lines.append(
+                f"| `{d.get('request', '')}` | `{d.get('instance', '')}` | `{d.get('direction', '')}` | `{d.get('mode', '')}` | `{d.get('priority', '')}` |"
+            )
+
+    rtos = parsed.get("freertos") or {}
+    if rtos.get("enabled"):
+        lines += [
+            "",
+            "## 3c. FreeRTOS & NVIC",
+            "",
+            f"- Static Allocation: `{rtos.get('static_allocation')}` | Stack Overflow Check: `{rtos.get('check_stack_overflow')}` | Malloc Hook: `{rtos.get('use_malloc_failed_hook')}`",
+            f"- Max Syscall Interrupt Priority: `{rtos.get('max_syscall_interrupt_priority')}` | HAL Timebase: `{rtos.get('hal_timebase')}`",
+        ]
+
     lines += ["", "## 4. Audit Status", ""]
     if issues:
         for it in issues:
@@ -523,6 +752,10 @@ def apply_cubemx_spec(
 
     if bak_ioc is not None and bak_ioc.is_file():
         bak_ioc.unlink(missing_ok=True)
+
+    mx_tmp = out_p / "MXTmpFiles"
+    if mx_tmp.is_dir():
+        shutil.rmtree(mx_tmp, ignore_errors=True)
 
     plan["executed"] = True
     if out_ioc.is_file():

@@ -9,14 +9,17 @@ from typing import Any
 from agent_mcu_flow import __version__
 from agent_mcu_flow.arch_check import run_cppcheck, scan_architecture
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
+from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
 from agent_mcu_flow.env_detect import detect_environment
 from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
 from agent_mcu_flow.hil_runner import run_hil_flow
 from agent_mcu_flow.host_test import run_host_tests
+from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
+from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
 from agent_mcu_flow.probes import list_probes
 from agent_mcu_flow.scaffold import SUPPORTED_TRACKS, scaffold_project
-from agent_mcu_flow.size_gate import evaluate_size_gate
+from agent_mcu_flow.size_gate import evaluate_size_gate, resolve_memory_budget
 from agent_mcu_flow.svd import (
     JLinkCommanderBackend,
     JLinkGdbBackend,
@@ -104,13 +107,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mcu_ioc_audit",
-        "description": "Parse STM32CubeMX .ioc into a read-only hardware snapshot and cross-check against hardware_spec.json.",
+        "description": "Parse STM32CubeMX .ioc (pins, clocks, DMA streams, FreeRTOS NVIC priorities & hooks) and cross-check against hardware_spec.json.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "ioc_path": {"type": "string"},
                 "hardware_spec": {"type": "string"},
                 "require_cmake": {"type": "boolean", "default": False},
+                "require_under_root": {"type": "boolean", "default": False},
                 "out_md": {"type": "string"},
             },
             "required": ["ioc_path"],
@@ -155,23 +159,26 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mcu_arch_check",
-        "description": "Verify 3-layer embedded C architecture boundaries and embedded safety rules (SAFE001/MEM001/LOOP001 + optional cppcheck).",
+        "description": "Verify 3-layer embedded C architecture boundaries and embedded safety rules (SAFE001/MEM001/LOOP001 + optional explicit style & cppcheck).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "root": {"type": "string", "default": "."},
+                "explicit_style": {"type": "boolean", "default": False},
                 "cppcheck": {"type": "boolean", "default": False},
             },
         },
     },
     {
         "name": "mcu_size_gate",
-        "description": "Enforce Flash/RAM memory budgets from ELF32 section headers and GCC -fstack-usage (*.su) single-function stack bounds.",
+        "description": "Enforce Flash/RAM memory budgets from ELF32 sections, GCC -fstack-usage (*.su) bounds, and DMA SRAM vs CCMRAM/DTCM placement from ELF/.map.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "elf_path": {"type": "string"},
                 "build_dir": {"type": "string"},
+                "map_path": {"type": "string"},
+                "mcu": {"type": "string"},
                 "hardware_spec": {"type": "string"},
                 "flash_kb": {"type": "number"},
                 "ram_kb": {"type": "number"},
@@ -179,6 +186,7 @@ TOOLS: list[dict[str, Any]] = [
                 "max_ram_pct": {"type": "number", "default": 85.0},
                 "max_func_stack": {"type": "integer", "default": 512},
                 "forbid_dynamic_stack": {"type": "boolean", "default": True},
+                "dma_symbols": {"type": "array", "items": {"type": "string"}},
             },
         },
     },
@@ -219,7 +227,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mcu_scaffold",
-        "description": "Scaffold a standardized multi-MCU firmware project (STM32 CubeMX+CMake, STM32 Bare-Metal, ESP-IDF, or MSPM0 Bare-Metal).",
+        "description": "Scaffold a standardized multi-MCU firmware project (STM32 CubeMX+CMake, STM32 CubeMX Dual-Build, STM32 Bare-Metal, ESP-IDF, or MSPM0 Bare-Metal).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -232,6 +240,63 @@ TOOLS: list[dict[str, Any]] = [
                 "force": {"type": "boolean", "default": False},
             },
             "required": ["track", "out_dir"],
+        },
+    },
+    {
+        "name": "mcu_pin_audit",
+        "description": "Bidirectionally audit firmware pin macros and .ioc labels against hardware_spec.json/.enet truth to catch pin drift, duplicates, and reserved-pin misuse.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "truth_path": {"type": "string"},
+                "firmware_path": {"type": "string"},
+                "strict_missing": {"type": "boolean", "default": False},
+                "emit_header": {"type": "string"},
+            },
+            "required": ["truth_path", "firmware_path"],
+        },
+    },
+    {
+        "name": "mcu_build_sync",
+        "description": "Synchronize single-source build_sources.json with Keil5 .uvprojx (AC6/C11/MicroLIB) and CMake fragments (including multi-variant .hex outputs).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app_dir": {"type": "string", "default": "app"},
+                "sources_file": {"type": "string"},
+                "uvprojx_path": {"type": "string"},
+                "ioc_path": {"type": "string"},
+                "hardware_spec": {"type": "string"},
+                "snapshot_md": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "mcu_keil_build",
+        "description": "Headlessly invoke Keil UV4.exe on a .uvprojx file and return structured Error(s)/Warning(s) diagnostics.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "uvprojx_path": {"type": "string"},
+                "uv4_exe": {"type": "string"},
+                "target": {"type": "string"},
+                "rebuild": {"type": "boolean", "default": False},
+                "log_path": {"type": "string"},
+            },
+            "required": ["uvprojx_path"],
+        },
+    },
+    {
+        "name": "mcu_repo_hygiene",
+        "description": "Verify repository hygiene: single-.ioc invariant, zero stray MXTmpFiles/nested CubeMX dirs, zero duplicate compile items, and intact USER CODE hooks.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "default": "."},
+                "expected_ioc": {"type": "string"},
+                "allow_multiple_iocs": {"type": "boolean", "default": False},
+                "bridge_checks": {"type": "object"},
+            },
         },
     },
 ]
@@ -272,7 +337,12 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "mcu_ioc_audit":
         parsed = parse_ioc(args["ioc_path"])
         spec = json.loads(Path(args["hardware_spec"]).read_text(encoding="utf-8-sig")) if args.get("hardware_spec") else None
-        issues = audit_ioc(parsed, spec, require_cmake=bool(args.get("require_cmake", False)))
+        issues = audit_ioc(
+            parsed,
+            spec,
+            require_cmake=bool(args.get("require_cmake", False)),
+            require_under_root=bool(args.get("require_under_root", False)),
+        )
         if args.get("out_md"):
             out_p = Path(args["out_md"])
             out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -302,24 +372,31 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Provide log_path or log_text")
         return decode_esp32_fault(text, elf_path=args.get("elf"), chip=args.get("chip", "esp32s3"))
     if name == "mcu_arch_check":
-        rep = scan_architecture(args.get("root", "."))
+        rep = scan_architecture(args.get("root", "."), check_explicit_style=bool(args.get("explicit_style", False)))
         if args.get("cppcheck"):
             rep["cppcheck"] = run_cppcheck(args.get("root", "."))
         return rep
     if name == "mcu_size_gate":
         budget: dict[str, Any] = {}
+        spec_mcu: str | None = None
         if args.get("hardware_spec"):
             spec = json.loads(Path(args["hardware_spec"]).read_text(encoding="utf-8-sig"))
-            budget = dict(spec.get("memory_budget") or {})
+            budget = resolve_memory_budget(dict(spec.get("memory_budget") or {}))
+            spec_mcu = spec.get("mcu")
         return evaluate_size_gate(
             elf_path=args.get("elf_path"),
             build_dir=args.get("build_dir"),
+            map_path=args.get("map_path"),
+            mcu=args.get("mcu") or spec_mcu,
             flash_kb=args.get("flash_kb", budget.get("flash_kb")),
             ram_kb=args.get("ram_kb", budget.get("ram_kb")),
             max_flash_pct=float(args.get("max_flash_pct", budget.get("max_flash_pct", 85.0))),
             max_ram_pct=float(args.get("max_ram_pct", budget.get("max_ram_pct", 85.0))),
             max_func_stack=int(args.get("max_func_stack", budget.get("max_func_stack_bytes", 512))),
             forbid_dynamic_stack=bool(args.get("forbid_dynamic_stack", True)),
+            dma_allowed_ranges=budget.get("dma_allowed_ranges"),
+            dma_forbidden_ranges=budget.get("dma_forbidden_ranges"),
+            dma_symbols=args.get("dma_symbols") or budget.get("dma_symbols"),
         )
     if name == "mcu_host_test":
         return run_host_tests(args.get("project_root", "."), compiler=args.get("compiler"), test_dir=args.get("test_dir", "tests/host"))
@@ -347,6 +424,38 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             hse_mhz=float(args.get("hse_mhz", 8.0)),
             sysclk_mhz=float(args.get("sysclk_mhz", 168.0)),
             force=bool(args.get("force", False)),
+        )
+    if name == "mcu_pin_audit":
+        if args.get("emit_header"):
+            generate_board_pins_header(args["truth_path"], out_path=args["emit_header"])
+        return audit_pin_contract(
+            args["truth_path"],
+            args["firmware_path"],
+            strict_missing=bool(args.get("strict_missing", False)),
+        )
+    if name == "mcu_build_sync":
+        return sync_dual_build(
+            args.get("app_dir", "app"),
+            sources_file=args.get("sources_file"),
+            uvprojx_path=args.get("uvprojx_path"),
+            ioc_path=args.get("ioc_path"),
+            hardware_spec=args.get("hardware_spec"),
+            snapshot_md=args.get("snapshot_md"),
+        )
+    if name == "mcu_keil_build":
+        return run_keil_build(
+            args["uvprojx_path"],
+            uv4_exe=args.get("uv4_exe"),
+            target=args.get("target"),
+            rebuild=bool(args.get("rebuild", False)),
+            log_path=args.get("log_path"),
+        )
+    if name == "mcu_repo_hygiene":
+        return check_repo_hygiene(
+            args.get("root", "."),
+            expected_ioc=args.get("expected_ioc"),
+            allow_multiple_iocs=bool(args.get("allow_multiple_iocs", False)),
+            bridge_checks=args.get("bridge_checks"),
         )
     raise ValueError(f"Unknown MCP tool: {name}")
 

@@ -216,18 +216,231 @@ def parse_stack_usage_dir(build_dir: str | Path) -> list[dict[str, Any]]:
     return entries
 
 
+_DEFAULT_DMA_SECTIONS = (".dma_buffer", ".bss.dma_buffer", ".RxDecripSection", ".TxDecripSection")
+
+
+def _parse_int_addr(raw: str | int) -> int:
+    if isinstance(raw, int):
+        return raw
+    s = str(raw).strip()
+    return int(s, 16) if s.lower().startswith("0x") else int(s, 10)
+
+
+def _normalize_ranges(ranges: list[Any] | None) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for item in ranges or []:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            out.append((_parse_int_addr(item[0]), _parse_int_addr(item[1])))
+        elif isinstance(item, dict) and "start" in item and "end" in item:
+            out.append((_parse_int_addr(item["start"]), _parse_int_addr(item["end"])))
+    return out
+
+
+def default_dma_memory_rules(mcu: str | None) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Return (allowed_ranges, forbidden_ranges) for DMA-accessible SRAM on supported STM32 families."""
+    up = (mcu or "").strip().upper()
+    if up.startswith("STM32F4"):
+        return ([(0x20000000, 0x20030000)], [(0x10000000, 0x10010000)])
+    if up.startswith("STM32H7"):
+        return (
+            [(0x24000000, 0x24080000), (0x30000000, 0x30048000), (0x38000000, 0x38010000)],
+            [(0x20000000, 0x20020000)],
+        )
+    return ([], [])
+
+
+def resolve_memory_budget(budget: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize memory_budget fields supporting both KB and byte-granularity keys."""
+    if not budget:
+        return {}
+    flash_kb = budget.get("flash_kb")
+    if flash_kb is None:
+        raw_fb = budget.get("app_flash_bytes") or budget.get("flash_total_bytes")
+        if raw_fb is not None:
+            flash_kb = float(raw_fb) / 1024.0
+    ram_kb = budget.get("ram_kb")
+    if ram_kb is None:
+        raw_rb = budget.get("sram_total_bytes") or budget.get("ram_total_bytes")
+        if raw_rb is not None:
+            ram_kb = float(raw_rb) / 1024.0
+    max_stack = budget.get("max_func_stack_bytes")
+    if max_stack is None:
+        max_stack = budget.get("max_function_stack_bytes")
+
+    return {
+        "flash_kb": flash_kb,
+        "ram_kb": ram_kb,
+        "max_flash_pct": float(budget.get("max_flash_pct", 85.0)),
+        "max_ram_pct": float(budget.get("max_ram_pct", 85.0)),
+        "max_func_stack_bytes": int(max_stack) if max_stack is not None else 512,
+        "dma_allowed_ranges": _normalize_ranges(budget.get("dma_allowed_ranges")),
+        "dma_forbidden_ranges": _normalize_ranges(budget.get("dma_forbidden_ranges")),
+        "dma_symbols": [str(s) for s in budget.get("dma_symbols", []) if str(s).strip()],
+    }
+
+
+def parse_map_file(map_path: str | Path) -> dict[str, Any]:
+    """Parse GNU ld or Keil/ARMCLANG armlink .map files for section and symbol addresses."""
+    path = Path(map_path).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Map file not found: {map_path}")
+
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    is_armlink = ("ARM Linker" in text) or ("Execution Region " in text) or ("Image Symbol Table" in text)
+
+    sections: list[dict[str, Any]] = []
+    symbols: dict[str, int] = {}
+
+    if is_armlink:
+        re_arm_sec = re.compile(
+            r"^\s*(0x[0-9a-fA-F]+)\s+(?:0x[0-9a-fA-F]+|-)\s+(0x[0-9a-fA-F]+)\s+"
+            r"(?:Code|Data|Zero|PAD)\s+\S+\s+\d+\s+(\S+)\s+"
+        )
+        re_arm_sym = re.compile(
+            r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+(0x[0-9a-fA-F]+)\s+(?:Data|Number|ARM Code|Thumb Code)\b"
+        )
+        for raw in text.splitlines():
+            m_sec = re_arm_sec.match(raw)
+            if m_sec:
+                addr = int(m_sec.group(1), 16)
+                size = int(m_sec.group(2), 16)
+                name = m_sec.group(3).strip()
+                sections.append({"name": name, "addr": addr, "addr_hex": f"0x{addr:08X}", "size": size})
+                continue
+            m_sym = re_arm_sym.match(raw)
+            if m_sym:
+                symbols[m_sym.group(1)] = int(m_sym.group(2), 16)
+        return {"format": "armlink", "map_path": str(path), "sections": sections, "symbols": symbols}
+
+    re_gnu_sec_inline = re.compile(r"^\s*(\.[A-Za-z0-9_.$-]+)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)")
+    re_gnu_sec_name_only = re.compile(r"^\s*(\.[A-Za-z0-9_.$-]+)\s*$")
+    re_gnu_sec_cont = re.compile(r"^\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\b")
+    re_gnu_sym = re.compile(r"^\s+(0x[0-9a-fA-F]+)\s+([A-Za-z_][A-Za-z0-9_]*)\s*$")
+
+    pending_sec: str | None = None
+    for raw in text.splitlines():
+        if pending_sec is not None:
+            m_cont = re_gnu_sec_cont.match(raw)
+            if m_cont:
+                addr = int(m_cont.group(1), 16)
+                size = int(m_cont.group(2), 16)
+                sections.append({"name": pending_sec, "addr": addr, "addr_hex": f"0x{addr:08X}", "size": size})
+                pending_sec = None
+                continue
+            pending_sec = None
+
+        m_in = re_gnu_sec_inline.match(raw)
+        if m_in:
+            addr = int(m_in.group(2), 16)
+            size = int(m_in.group(3), 16)
+            sections.append({"name": m_in.group(1), "addr": addr, "addr_hex": f"0x{addr:08X}", "size": size})
+            continue
+
+        m_only = re_gnu_sec_name_only.match(raw)
+        if m_only:
+            pending_sec = m_only.group(1)
+            continue
+
+        if "=" not in raw:
+            m_sym = re_gnu_sym.match(raw)
+            if m_sym:
+                symbols[m_sym.group(2)] = int(m_sym.group(1), 16)
+
+    return {"format": "gnu_ld", "map_path": str(path), "sections": sections, "symbols": symbols}
+
+
+def _in_any_range(addr: int, ranges: list[tuple[int, int]]) -> bool:
+    return any(lo <= addr < hi for lo, hi in ranges)
+
+
+def audit_dma_placement(
+    *,
+    elf_sections: list[dict[str, Any]] | None = None,
+    map_path: str | Path | None = None,
+    mcu: str | None = None,
+    dma_section_patterns: tuple[str, ...] | list[str] | None = None,
+    dma_symbols: list[str] | None = None,
+    allowed_ranges: list[tuple[int, int]] | None = None,
+    forbidden_ranges: list[tuple[int, int]] | None = None,
+) -> dict[str, Any]:
+    """Verify DMA buffers/descriptors reside in DMA-accessible SRAM and never in CCMRAM/DTCM."""
+    def_allowed, def_forbidden = default_dma_memory_rules(mcu)
+    eff_allowed = list(allowed_ranges) if allowed_ranges else def_allowed
+    eff_forbidden = list(forbidden_ranges) if forbidden_ranges else def_forbidden
+    patterns = tuple(dma_section_patterns or _DEFAULT_DMA_SECTIONS)
+
+    checked_items: list[dict[str, Any]] = []
+    violations: list[dict[str, Any]] = []
+    seen_items: set[tuple[str, int]] = set()
+
+    def _check_entry(kind: str, name: str, addr: int, size: int) -> None:
+        if (name, addr) in seen_items:
+            return
+        seen_items.add((name, addr))
+        in_forbidden = _in_any_range(addr, eff_forbidden)
+        outside_allowed = bool(eff_allowed) and (not _in_any_range(addr, eff_allowed))
+        ok = (not in_forbidden) and (not outside_allowed)
+        checked_items.append({
+            "kind": kind,
+            "name": name,
+            "addr": f"0x{addr:08X}",
+            "size": size,
+            "passed": ok,
+        })
+        if not ok:
+            reason = "falls inside forbidden non-DMA RAM (CCMRAM/DTCM)" if in_forbidden else "falls outside allowed DMA SRAM ranges"
+            violations.append({
+                "code": "DMA_MEM001",
+                "level": "E",
+                "item": name,
+                "addr": f"0x{addr:08X}",
+                "message": f"DMA {kind} '{name}' @ 0x{addr:08X} {reason}",
+            })
+
+    for sec in elf_sections or []:
+        sname = str(sec.get("name") or "")
+        ssize = int(sec.get("size") or 0)
+        if ssize > 0 and any(pat.lower() in sname.lower() for pat in patterns):
+            _check_entry("section", sname, _parse_int_addr(sec["addr"]), ssize)
+
+    if map_path is not None:
+        parsed_map = parse_map_file(map_path)
+        for sec in parsed_map["sections"]:
+            sname = str(sec["name"])
+            ssize = int(sec["size"])
+            if ssize > 0 and any(pat.lower() in sname.lower() for pat in patterns):
+                _check_entry("section", sname, int(sec["addr"]), ssize)
+        for sym in dma_symbols or []:
+            if sym in parsed_map["symbols"]:
+                _check_entry("symbol", sym, parsed_map["symbols"][sym], 0)
+
+    return {
+        "passed": len(violations) == 0,
+        "mcu": mcu,
+        "allowed_ranges": [[f"0x{a:08X}", f"0x{b:08X}"] for a, b in eff_allowed],
+        "forbidden_ranges": [[f"0x{a:08X}", f"0x{b:08X}"] for a, b in eff_forbidden],
+        "checked": checked_items,
+        "violations": violations,
+    }
+
+
 def evaluate_size_gate(
     *,
     elf_path: str | Path | None = None,
     build_dir: str | Path | None = None,
+    map_path: str | Path | None = None,
+    mcu: str | None = None,
     flash_kb: float | None = None,
     ram_kb: float | None = None,
     max_flash_pct: float = 85.0,
     max_ram_pct: float = 85.0,
     max_func_stack: int = 512,
     forbid_dynamic_stack: bool = True,
+    dma_allowed_ranges: list[Any] | None = None,
+    dma_forbidden_ranges: list[Any] | None = None,
+    dma_symbols: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate Flash/RAM budget and GCC -fstack-usage bounds against configured thresholds."""
+    """Evaluate Flash/RAM budget, GCC -fstack-usage bounds, and DMA memory placement."""
     violations: list[dict[str, Any]] = []
     flash_info: dict[str, Any] | None = None
     ram_info: dict[str, Any] | None = None
@@ -311,6 +524,22 @@ def evaluate_size_gate(
                 ),
             })
 
+    dma_audit: dict[str, Any] | None = None
+    has_dma_sec = any(
+        any(pat.lower() in str(sec.get("name") or "").lower() for pat in _DEFAULT_DMA_SECTIONS) and int(sec.get("size") or 0) > 0
+        for sec in sections
+    )
+    if map_path is not None or dma_allowed_ranges or dma_forbidden_ranges or (mcu and has_dma_sec):
+        dma_audit = audit_dma_placement(
+            elf_sections=sections,
+            map_path=map_path,
+            mcu=mcu,
+            dma_symbols=dma_symbols,
+            allowed_ranges=_normalize_ranges(dma_allowed_ranges),
+            forbidden_ranges=_normalize_ranges(dma_forbidden_ranges),
+        )
+        violations.extend(dma_audit["violations"])
+
     return {
         "passed": len(violations) == 0,
         "flash": flash_info,
@@ -318,5 +547,6 @@ def evaluate_size_gate(
         "sections": sections,
         "stack_function_count": len(stack_entries),
         "stack_top10": stack_entries[:10],
+        "dma_audit": dma_audit,
         "violations": violations,
     }

@@ -36,6 +36,28 @@ def _find_cubeclt_root() -> Path | None:
     return None
 
 
+def _find_local_appdata_matches(glob_pattern: str) -> list[Path]:
+    local_app = os.environ.get("LOCALAPPDATA")
+    if not local_app:
+        return []
+    base = Path(local_app)
+    if not base.is_dir():
+        return []
+    return sorted(base.glob(glob_pattern), reverse=True)
+
+
+def _find_vs_ninja_candidates() -> list[Path]:
+    out: list[Path] = []
+    for prog_env in ("ProgramFiles(x86)", "ProgramFiles"):
+        pf = os.environ.get(prog_env)
+        if not pf:
+            continue
+        vs_root = Path(pf) / "Microsoft Visual Studio"
+        if vs_root.is_dir():
+            out.extend(sorted(vs_root.glob("**/CMake/Ninja/ninja.exe"), reverse=True))
+    return out
+
+
 def _find_segger_tools() -> dict[str, str]:
     found: dict[str, str] = {}
     tool_names = [
@@ -62,30 +84,54 @@ def _find_segger_tools() -> dict[str, str]:
 def detect_environment(project_path: str | Path = ".") -> dict[str, Any]:
     root = Path(project_path).resolve()
     clt = _find_cubeclt_root()
+    arm_gcc_env = os.environ.get("ARM_GCC_BIN")
+    arm_gcc_bins = _find_local_appdata_matches("*/arm-gnu-toolchain*/bin")
 
     tools = {
         "python": shutil.which("python") or shutil.which("python3"),
         "cmake": _which_or(
             ["cmake"],
-            [clt / "CMake/bin/cmake.exe" if clt else None, Path(r"C:\Program Files\CMake\bin\cmake.exe")],
+            [
+                clt / "CMake/bin/cmake.exe" if clt else None,
+                Path(r"C:\Program Files\CMake\bin\cmake.exe"),
+            ],
         ),
-        "ninja": _which_or(["ninja"], [clt / "Ninja/bin/ninja.exe" if clt else None]),
+        "ninja": _which_or(
+            ["ninja"],
+            [
+                clt / "Ninja/bin/ninja.exe" if clt else None,
+                *_find_vs_ninja_candidates(),
+            ],
+        ),
         "arm_gcc": _which_or(
             ["arm-none-eabi-gcc"],
-            [clt / "GNU-tools-for-STM32/bin/arm-none-eabi-gcc.exe" if clt else None],
+            [
+                Path(arm_gcc_env) / "arm-none-eabi-gcc.exe" if arm_gcc_env else None,
+                clt / "GNU-tools-for-STM32/bin/arm-none-eabi-gcc.exe" if clt else None,
+                *[b / "arm-none-eabi-gcc.exe" for b in arm_gcc_bins],
+            ],
         ),
         "arm_gdb": _which_or(
             ["arm-none-eabi-gdb", "gdb-multiarch"],
-            [clt / "GNU-tools-for-STM32/bin/arm-none-eabi-gdb.exe" if clt else None],
+            [
+                Path(arm_gcc_env) / "arm-none-eabi-gdb.exe" if arm_gcc_env else None,
+                clt / "GNU-tools-for-STM32/bin/arm-none-eabi-gdb.exe" if clt else None,
+                *[b / "arm-none-eabi-gdb.exe" for b in arm_gcc_bins],
+            ],
         ),
         "arm_addr2line": _which_or(
             ["arm-none-eabi-addr2line"],
-            [clt / "GNU-tools-for-STM32/bin/arm-none-eabi-addr2line.exe" if clt else None],
+            [
+                Path(arm_gcc_env) / "arm-none-eabi-addr2line.exe" if arm_gcc_env else None,
+                clt / "GNU-tools-for-STM32/bin/arm-none-eabi-addr2line.exe" if clt else None,
+                *[b / "arm-none-eabi-addr2line.exe" for b in arm_gcc_bins],
+            ],
         ),
         "stm32cubemx": _which_or(
             ["STM32CubeMX", "STM32CubeMX.exe"],
             [
                 os.environ.get("STM32CUBEMX_EXE"),
+                *_find_local_appdata_matches("Programs/STM32CubeMX/STM32CubeMX.exe"),
                 Path(r"C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeMX\STM32CubeMX.exe"),
                 Path(r"C:\ST\STM32CubeMX\STM32CubeMX.exe"),
                 Path(r"D:\STM32CubeMX\STM32CubeMX.exe"),
@@ -102,6 +148,7 @@ def detect_environment(project_path: str | Path = ".") -> dict[str, Any]:
         "keil_uv4": _find_first(
             [
                 os.environ.get("KEIL_UV4_EXE"),
+                *_find_local_appdata_matches("Keil_v5/UV4/UV4.exe"),
                 Path(r"C:\Keil_v5\UV4\UV4.exe"),
                 Path(r"C:\Keil\UV4\UV4.exe"),
                 Path(r"D:\Keil_v5\UV4\UV4.exe"),

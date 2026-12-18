@@ -10,3 +10,4 @@
   4. `uv run agent-mcu arch-check examples/esp32s3-idf-pilot --strict`
   5. `uv run agent-mcu esp-pin-audit examples/esp32s3-idf-pilot/docs/pinmap.json`
   6. `uv run agent-mcu ioc-audit examples/stm32f407-dual-track/track_a_cubemx_cmake/stm32f407_pilot.ioc --hardware-spec examples/stm32f407-dual-track/hardware_spec.json --require-cmake`
+  7. `uv run agent-mcu repo-hygiene examples/stm32f407-dual-track/track_a_cubemx_cmake --expected-ioc stm32f407_pilot.ioc`

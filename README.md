@@ -4,11 +4,12 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`) + 16-tool stdio MCP server (`agent-mcu mcp`), pluggable single-`main` target packs (`targets/<mcu>/`), declarative STM32CubeMX CLI automation, CMSIS-SVD register/clock/HardFault verification, ELF32 + `-fstack-usage` memory/stack gate, pure-C host FSM unit tests, and declarative `mcu_flow.json` closed-loop execution.
+**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 21 subcommands) + **20-tool** stdio MCP server (`agent-mcu mcp`), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` DMA/FreeRTOS NVIC auditor, ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
 
 Part of the `agent-*` cross-surface & hardware-to-firmware automation suite:
-- [`agent-eda-flow`](https://github.com/linxi27667/agent-eda-flow) — EasyEDA Pro schematic, 13 EMC circuit blocks & 4-layer PCB / MCU handoff automation
-- **`agent-mcu-flow`** — Embedded MCU firmware & J-Link/SVD/ESP-IDF hardware closed-loop automation
+- [`agent-eda-flow`](https://github.com/linxi27667/agent-eda-flow) — EasyEDA Pro schematic, EMC circuit blocks & 4-layer PCB / MCU handoff automation
+- **`agent-mcu-flow`** — Embedded MCU firmware, dual-build sync & J-Link/SVD/ESP-IDF hardware closed-loop automation
+- [`agent-solidworks-flow`](https://github.com/linxi27667/agent-solidworks-flow) — SolidWorks CAD/STEP/DXF & DFM automation
 - [`agent-browser-bridge`](https://github.com/linxi27667/agent-browser-bridge) — Browser CDP & semantic snapshot automation
 - [`agent-desktop`](https://github.com/linxi27667/agent-desktop) — Windows UIA/vision desktop automation
 - [`agent-mobile-auto`](https://github.com/linxi27667/agent-mobile-auto) — Android/iOS mobile automation
@@ -21,7 +22,7 @@ Instead of fragmenting MCU support across diverging Git branches, `agent-mcu-flo
 
 ```text
 agent-mcu-flow/
-├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI, 16-tool MCP, SVD, Size/Stack Gate, Host C Tests, Log Analyzer, HIL Runner)
+├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI, 20-tool MCP, Pin Contract, Dual-Build Sync, Hygiene, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
 ├── targets/                     # Pluggable MCU packs (add a new chip = add 1 folder, zero merge conflicts)
 │   ├── stm32/                   # 5 Golden CubeMX .ioc clock bases (F1/F4/G4/H7) + UM1718 CLI + J-Link/SVD
 │   ├── esp32/                   # ESP32/S2/S3/C3/C6/P4 anti-bricking pinmap audit + Guru Meditation decoder + ESP-IDF scripts
@@ -36,24 +37,22 @@ agent-mcu-flow/
 
 ---
 
-## Core Capabilities (v0.2.0)
+## Core Capabilities (`v0.3.0`)
 
-1. **Human-Readable GUI Drawings + AI-Driven CLI Execution**:
-   - Golden CubeMX clock bases (`targets/stm32/base-ioc/` for F103 / F407 / G431 / H743) keep ST's clock solver authoritative while AI drives peripheral/pin edits via `agent-mcu cubemx-apply` (with `.ioc.bak` auto-rollback, stdout `KO` detection, and before/after `--diff`).
-   - Humans can always double-click `.ioc` in CubeMX GUI or run `idf.py menuconfig` whenever needed.
-2. **Hardware Truth Over Guesswork (Zero-Dependency SVD & Crash Diagnostics)**:
-   - `agent-mcu probe-list`: Enumerate J-Link USB serials, ST-Link, `probe-rs`, and USB serial ports with VID/PID classification.
-   - `agent-mcu svd-query` / `svd-read --expect`: Offline register bitfield lookup and live J-Link/GDB bitfield assertions.
-   - `agent-mcu clock-check`: Verify real STM32 `SYSCLK / HCLK / PCLK1 / PCLK2` MHz and Flash wait states (F0/F1/F4/G4/L4/H7).
-   - `agent-mcu fault-decode`: Auto-detects Cortex-M0/M0+/M23 vs M3/M4/M7/M33 via `CPUID (0xE000ED00)`, decodes SCB faults + `PSP/MSP` stacked frames + ELF line symbols.
-   - `agent-mcu esp-pin-audit` / `esp-fault-decode`: Anti-bricking pin audit (GPIO12 trap, SPI Flash/Octal PSRAM, ADC2+Wi-Fi, strapping) and `Guru Meditation` / Task WDT / Brownout decoding.
-3. **Shift-Left Engineering Gates (Catch Bugs Before Flashing)**:
-   - `agent-mcu arch-check --strict`: 3-layer boundary gate (`config/ -> driver/ -> application/ -> task/`) + embedded safety rules (`SAFE001` banned `strcpy/sprintf/gets`, `MEM001` heap in driver/core, `LOOP001` unbounded polling, optional `cppcheck`).
-   - `agent-mcu host-test`: Compile & run pure-C11 unit tests for explicit FSMs (`fsm_base.h` + `safety_fsm.c`) on PC in milliseconds.
-   - `agent-mcu size-gate`: Pure-Python ELF32 Flash/RAM budget check + GCC `-fstack-usage` (`*.su`) single-function stack bound & dynamic VLA blocker.
-4. **Declarative Closed-Loop HIL Runner & FSM Log Analyzer**:
-   - `agent-mcu hil-run mcu_flow.json --confirm-output-safe`: Single cross-platform command running all software gates, build, size-gate, safe flash, clock/SVD checks, RTT/serial capture, optional external logic analyzer (`sigrok-cli`), and unified `manifest.json` + `report.md`.
-   - `agent-mcu log-analyze`: Reconstruct `[FSM] <MOD> <OLD> -> <NEW> reason=... t=...ms` state timelines, dwell times, and crash summaries.
+1. **Bidirectional EDA-to-MCU Pin Contract & Industrial CubeMX Audits**:
+   - `agent-mcu pin-audit <hardware_spec.json|.enet> <firmware_dir>`: Detects post-revision pin drift (`PIN_DRIFT`), duplicate pin bindings (`PIN_DUP`), signal conflicts (`PIN_SIGNAL_CONFLICT`), and reserved-pin misuse (`PIN_RESERVED`) across `board_pins.h`, `board_config.h`, CubeMX `main.h`, and `.ioc`, and emits canonical `board_pins.h` with SHA-256 provenance.
+   - `agent-mcu ioc-audit`: Normalizes signal aliases (`ADCx_IN0` ↔ `ADC1_IN0`), detects DMA stream collisions (`DMA001`), checks FreeRTOS NVIC priorities against `configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY` (`NVIC001`), audits stack/malloc hooks (`RTOS001`), HAL timebase conflicts (`RTOS002`), and `ProjectManager.UnderRoot` (`IOC001`).
+   - Golden CubeMX clock bases (`targets/stm32/base-ioc/` for F103 / F407 / G431 / H743) + `agent-mcu cubemx-apply` (`.ioc.bak` auto-rollback, `KO` detection, `MXTmpFiles` cleanup, semantic `--diff`).
+2. **Decoupled Dual-Build Sync & Repository Hygiene (`stm32-cubemx-dual`)**:
+   - `agent-mcu build-sync <app_dir>`: Treats `build_sources.json` as the single source of truth to idempotently update Keil5 `.uvprojx` (Arm Compiler 6, C11, MicroLIB, custom `.sct`, RVDS→GCC `port.c` swap, duplicate `<File>` deduplication) and generate `cmake/cubemx_auto.cmake`, `cmake/user_app.cmake` (`-Werror -fstack-usage` on self-authored code), and `cmake/variants.cmake` (single codebase → N production `.hex` images).
+   - `agent-mcu keil-build`: Headless `UV4.exe` execution with structured `Error(s)` / `Warning(s)` log diagnostics.
+   - `agent-mcu repo-hygiene`: Enforces single-`.ioc` invariant (`HYG001`), catches stray `MXTmpFiles` / nested CubeMX dirs (`HYG002`), duplicate compile entries (`HYG003`), intact `USER CODE` bridges (`HYG004`), and FreeRTOS safety hooks (`HYG005`).
+3. **Shift-Left Memory, DMA SRAM & Architecture Gates**:
+   - `agent-mcu size-gate --elf <fw.elf> --map <fw.map> --mcu STM32F407ZET6`: Enforces ELF32 Flash/RAM budgets, GCC `-fstack-usage` (`*.su`) bounds, and `.map` (GNU ld + Keil armlink) DMA placement audit (`DMA_MEM001` — catches DMA buffers accidentally placed in STM32F4 CCMRAM `0x10000000` or STM32H7 DTCM `0x20000000`).
+   - `agent-mcu arch-check --strict [--explicit-style]`: Layer-accurate 3-layer boundary gate (`config/ -> driver/ -> application/ -> task/`, supports both flat and `app/user/` decoupled layouts while auto-skipping `third_party/` & `MDK-ARM/`), `SAFE001`/`MEM001`/`LOOP001`, optional `--explicit-style` (`STYLE001`/`STYLE002`) and `cppcheck`.
+   - `agent-mcu host-test`: Compile & run pure-C11 unit tests (`HOST_TEST=1`, `HOST_UNIT_TEST=1`) for FSMs and lock-free ring buffers on PC in milliseconds.
+4. **Hardware Truth, Diagnostics & Declarative Closed-Loop HIL Runner**:
+   - `agent-mcu probe-list` / `svd-query` / `svd-read --expect` / `clock-check` / `fault-decode` (Cortex-M0+/M3/M4/M7/M33) / `esp-pin-audit` / `esp-fault-decode` / `log-analyze` / `hil-run mcu_flow.json --confirm-output-safe`.
 
 ---
 
@@ -67,28 +66,28 @@ uv sync --extra dev
 uv run agent-mcu detect .
 uv run agent-mcu probe-list
 
-# 2. Scaffold a standardized project (4 tracks: stm32-cubemx-cmake | stm32-baremetal-reg | esp32-idf | mspm0-baremetal)
-uv run agent-mcu scaffold --track stm32-cubemx-cmake --out ./my_fw --name lift_ctrl --mcu STM32F407ZET6 --hse-mhz 8 --sysclk-mhz 168
+# 2. Scaffold a decoupled dual-build STM32 project (5 tracks: stm32-cubemx-dual | stm32-cubemx-cmake | stm32-baremetal-reg | esp32-idf | mspm0-baremetal)
+uv run agent-mcu scaffold --track stm32-cubemx-dual --out ./my_dual_fw --name lift_ctrl --mcu STM32F407ZET6 --hse-mhz 8 --sysclk-mhz 168
 
-# 3. Run host-side pure-C state machine tests (on Linux/macOS/Windows with gcc/clang)
-uv run agent-mcu host-test examples/stm32f407-dual-track/track_b_baremetal_reg --json
+# 3. Run repository hygiene, architecture, pin-contract, and host C11 gates
+uv run agent-mcu repo-hygiene ./my_dual_fw --json
+uv run agent-mcu arch-check ./my_dual_fw/app/user --strict --explicit-style --json
+uv run agent-mcu pin-audit ./my_dual_fw/docs/hardware_spec.json ./my_dual_fw/app/user/config/board_pins.h --json
+uv run agent-mcu host-test ./my_dual_fw --json
 
-# 4. Run declarative HIL workflow dry-run (software gates + planned hardware commands + report.md)
-uv run agent-mcu hil-run examples/stm32f407-dual-track/track_b_baremetal_reg/mcu_flow.json --dry-run --json
+# 4. Run declarative HIL workflow dry-run (all software gates + planned hardware commands + report.md)
+uv run agent-mcu hil-run ./my_dual_fw/mcu_flow.json --dry-run --json
 
-# 5. Audit ESP32 pinmap against anti-bricking rules
-uv run agent-mcu esp-pin-audit examples/esp32s3-idf-pilot/docs/pinmap.json --json
+# 5. Enforce ELF32 Flash/RAM + -fstack-usage + DMA SRAM placement gate
+uv run agent-mcu size-gate --elf <firmware.elf> --map <firmware.map> --build-dir <build_dir> --hardware-spec <hardware_spec.json> --json
 
-# 6. Enforce ELF32 Flash/RAM + -fstack-usage single-function stack gate
-uv run agent-mcu size-gate --elf <firmware.elf> --build-dir <build_dir> --hardware-spec <hardware_spec.json> --json
-
-# 7. Start 16-tool zero-dependency stdio MCP server
+# 6. Start 20-tool zero-dependency stdio MCP server
 uv run agent-mcu mcp
 ```
 
-## MCP Server Tools (`agent-mcu mcp`, 16 Tools)
+## MCP Server Tools (`agent-mcu mcp`, 20 Tools)
 
-`mcu_detect_env` · `mcu_probe_list` · `mcu_svd_query` · `mcu_svd_read` · `mcu_clock_check` · `mcu_fault_decode` · `mcu_ioc_audit` · `mcu_cubemx_apply` · `mcu_esp_pin_audit` · `mcu_esp_fault_decode` · `mcu_arch_check` · `mcu_size_gate` · `mcu_host_test` · `mcu_log_analyze` · `mcu_hil_run` · `mcu_scaffold`
+`mcu_detect_env` · `mcu_probe_list` · `mcu_svd_query` · `mcu_svd_read` · `mcu_clock_check` · `mcu_fault_decode` · `mcu_ioc_audit` · `mcu_cubemx_apply` · `mcu_esp_pin_audit` · `mcu_esp_fault_decode` · `mcu_arch_check` · `mcu_size_gate` · `mcu_host_test` · `mcu_log_analyze` · `mcu_hil_run` · `mcu_scaffold` · `mcu_pin_audit` · `mcu_build_sync` · `mcu_keil_build` · `mcu_repo_hygiene`
 
 ## Real Hardware Bring-Up Checklist
 

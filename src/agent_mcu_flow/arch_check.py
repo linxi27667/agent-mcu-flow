@@ -12,6 +12,7 @@ from typing import Any
 SKIP_DIRS = {
     ".git", "build", "node_modules", ".venv", "venv", "__pycache__",
     "managed_components", ".codex", ".obsidian", "99-归档", "Drivers", "Middlewares",
+    "third_party", "MDK-ARM",
 }
 EXTS = {".c", ".h", ".cc", ".cpp", ".hpp"}
 LAYER_NAMES = {
@@ -19,9 +20,17 @@ LAYER_NAMES = {
     "application": "application", "app": "application",
     "task": "task", "tasks": "task",
 }
+_EXPLICIT_LAYERS = {
+    "driver": "driver", "drivers": "driver",
+    "application": "application",
+    "task": "task", "tasks": "task",
+}
+_CONTAINER_MARKERS = {"user", "core", "mdk-arm", "cmake", "drivers", "middlewares"}
 KEYWORDS = {"if", "for", "while", "switch", "sizeof"}
 _BANNED_C_FUNC_RE = re.compile(r"(?<!->)(?<!\.)\b(strcpy|strcat|sprintf|gets)\s*\(")
 _HEAP_CALL_RE = re.compile(r"(?<!->)(?<!\.)\b(malloc|calloc|realloc|free)\s*\(")
+_EXPLICIT_NEG_RE = re.compile(r"\b(?:if|while)\s*\(\s*!")
+_IMPLICIT_BOOL_RE = re.compile(r"\b(?:if|while)\s*\(\s*([A-Za-z_]\w*)\s*\)")
 
 
 def _find_bare_polling_while(line: str) -> str | None:
@@ -90,10 +99,14 @@ def sanitize(text: str, *, strings: bool = True) -> str:
 
 
 def layer_of(path: str | Path) -> str | None:
-    for part in Path(str(path).replace("\\", "/")).parts:
-        layer = LAYER_NAMES.get(part.casefold())
+    parts = Path(str(path).replace("\\", "/")).parts
+    for part in reversed(parts):
+        layer = _EXPLICIT_LAYERS.get(part.casefold())
         if layer is not None:
             return layer
+    lower_parts = [p.casefold() for p in parts]
+    if "app" in lower_parts and not any(m in lower_parts for m in _CONTAINER_MARKERS):
+        return "application"
     return None
 
 
@@ -128,7 +141,12 @@ def _resolve_include(source: Path, include: str, root: Path, headers: list[Path]
     return (cands[0], False) if len(cands) == 1 else (None, len(cands) > 1)
 
 
-def scan_architecture(root: str | Path, include_dirs: list[Path] | None = None) -> dict[str, Any]:
+def scan_architecture(
+    root: str | Path,
+    include_dirs: list[Path] | None = None,
+    *,
+    check_explicit_style: bool = False,
+) -> dict[str, Any]:
     root_p = Path(root).resolve()
     issues: list[Issue] = []
     if not root_p.is_dir():
@@ -145,7 +163,12 @@ def scan_architecture(root: str | Path, include_dirs: list[Path] | None = None) 
     headers = [p for p in sources if p.suffix.lower() in {".h", ".hpp"}]
     unresolved = 0
     layered = 0
-    inc_dirs = include_dirs or []
+    inc_dirs = list(include_dirs or [])
+    for base_candidate in (root_p, root_p / "user", root_p / "app" / "user"):
+        for sub in ("config", "driver", "application", "task"):
+            d = base_candidate / sub
+            if d.is_dir() and d not in inc_dirs:
+                inc_dirs.append(d)
 
     for source in sources:
         rel = source.relative_to(root_p).as_posix()
@@ -231,6 +254,12 @@ def scan_architecture(root: str | Path, include_dirs: list[Path] | None = None) 
                     ))
             if re.search(r"\b(?:HAL_Delay|vTaskDelay)\s*\(", line) and layer == "application":
                 issues.append(Issue(rel, no, "W", "TIME001", "Blocking delay inside application layer requires bounded budget"))
+            if check_explicit_style:
+                if _EXPLICIT_NEG_RE.search(line):
+                    issues.append(Issue(rel, no, "W", "STYLE001", "Implicit negation '!' in condition; prefer explicit comparison"))
+                m_imp = _IMPLICIT_BOOL_RE.search(line)
+                if m_imp and m_imp.group(1) not in {"true", "false"}:
+                    issues.append(Issue(rel, no, "W", "STYLE002", f"Implicit boolean '{m_imp.group(1)}' in condition; prefer explicit comparison"))
             if is_config and brace_depth == 0 and ";" in line and not re.search(r"\b(?:typedef|const|extern)\b", line):
                 decl = re.match(
                     r"\s*(?:(?:static|volatile|signed|unsigned)\s+)*"

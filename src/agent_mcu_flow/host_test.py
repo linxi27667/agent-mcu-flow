@@ -61,6 +61,11 @@ def _include_is_hardware_or_sdk(include: str, project_root: Path) -> bool:
     return False
 
 
+def _app_base_dirs(project_root: Path) -> list[Path]:
+    candidates = [project_root, project_root / "app" / "user", project_root / "user"]
+    return [c for c in candidates if c.is_dir()]
+
+
 def is_pure_host_source(source_path: Path, project_root: Path) -> bool:
     """Return True if an application C source does not depend on driver/SDK/RTOS headers."""
     if source_path.name.lower() in _AUTO_EXCLUDED_FILENAMES:
@@ -68,8 +73,12 @@ def is_pure_host_source(source_path: Path, project_root: Path) -> bool:
 
     visited: set[Path] = set()
     queue: list[Path] = [source_path.resolve()]
-    app_dir = (project_root / "application").resolve()
-    config_dir = (project_root / "config").resolve()
+    search_bases: list[Path] = []
+    for base_root in _app_base_dirs(project_root):
+        for sub in ("application", "config"):
+            sub_p = (base_root / sub).resolve()
+            if sub_p.is_dir() and sub_p not in search_bases:
+                search_bases.append(sub_p)
 
     while queue:
         current = queue.pop(0)
@@ -80,7 +89,7 @@ def is_pure_host_source(source_path: Path, project_root: Path) -> bool:
             if _include_is_hardware_or_sdk(inc, project_root):
                 return False
             # Follow local headers inside application/ or config/ to detect transitive HW includes
-            for base in (current.parent, app_dir, config_dir):
+            for base in (current.parent, *search_bases):
                 cand = (base / inc).resolve()
                 if cand.is_file() and cand not in visited:
                     try:
@@ -206,15 +215,21 @@ def select_host_sources(
         sources = _autodiscover_pure_sources(root)
 
     inc_dirs: list[Path] = []
-    for base_inc in (root / "config", root / "application", root / "include", tdir):
-        if base_inc.is_dir():
-            inc_dirs.append(base_inc.resolve())
-    app_dir = root / "application"
-    if app_dir.is_dir():
-        for sub in sorted(p for p in app_dir.rglob("*") if p.is_dir()):
-            resolved_sub = sub.resolve()
-            if resolved_sub not in inc_dirs:
-                inc_dirs.append(resolved_sub)
+    search_roots = _app_base_dirs(root)
+    for sr in search_roots:
+        for base_inc in (sr / "config", sr / "application", sr / "driver", sr / "include"):
+            if base_inc.is_dir():
+                res = base_inc.resolve()
+                if res not in inc_dirs:
+                    inc_dirs.append(res)
+        app_dir = sr / "application"
+        if app_dir.is_dir():
+            for sub in sorted(p for p in app_dir.rglob("*") if p.is_dir()):
+                resolved_sub = sub.resolve()
+                if resolved_sub not in inc_dirs:
+                    inc_dirs.append(resolved_sub)
+    if tdir.is_dir() and tdir.resolve() not in inc_dirs:
+        inc_dirs.append(tdir.resolve())
     for extra in extra_includes:
         if extra not in inc_dirs:
             inc_dirs.append(extra)
@@ -223,11 +238,16 @@ def select_host_sources(
 
 
 def _autodiscover_pure_sources(root: Path) -> list[Path]:
-    app_dir = root / "application"
-    if not app_dir.is_dir():
-        return []
-    candidates = sorted(p.resolve() for p in app_dir.rglob("*.c") if p.is_file())
-    return [c for c in candidates if is_pure_host_source(c, root)]
+    discovered: list[Path] = []
+    for sr in _app_base_dirs(root):
+        app_dir = sr / "application"
+        if not app_dir.is_dir():
+            continue
+        candidates = sorted(p.resolve() for p in app_dir.rglob("*.c") if p.is_file())
+        for c in candidates:
+            if is_pure_host_source(c, root) and c not in discovered:
+                discovered.append(c)
+    return discovered
 
 
 def build_compile_command(
@@ -242,7 +262,7 @@ def build_compile_command(
     """Construct strict C11 compilation command for the discovered host compiler."""
     kind = compiler_info["kind"]
     comp_path = compiler_info["path"]
-    defs = ["HOST_TEST=1", *(defines or [])]
+    defs = ["HOST_TEST=1", "HOST_UNIT_TEST=1", *(defines or [])]
     all_srcs = [str(test_file), *[str(s) for s in sources]]
 
     if kind == "msvc":

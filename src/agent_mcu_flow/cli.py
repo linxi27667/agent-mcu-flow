@@ -10,15 +10,18 @@ from typing import Any
 from agent_mcu_flow import __version__
 from agent_mcu_flow.arch_check import run_cppcheck, scan_architecture
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
+from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
 from agent_mcu_flow.env_detect import detect_environment
 from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
 from agent_mcu_flow.hil_runner import run_hil_flow
 from agent_mcu_flow.host_test import run_host_tests
+from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.mcp_server import serve_stdio
+from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
 from agent_mcu_flow.probes import list_probes
 from agent_mcu_flow.scaffold import SUPPORTED_TRACKS, scaffold_project
-from agent_mcu_flow.size_gate import evaluate_size_gate
+from agent_mcu_flow.size_gate import evaluate_size_gate, resolve_memory_budget
 from agent_mcu_flow.svd import (
     JLinkCommanderBackend,
     JLinkGdbBackend,
@@ -106,6 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ioc.add_argument("ioc", type=Path)
     p_ioc.add_argument("--hardware-spec", type=Path)
     p_ioc.add_argument("--require-cmake", action="store_true")
+    p_ioc.add_argument("--require-under-root", action="store_true")
     p_ioc.add_argument("--out-md", type=Path)
     p_ioc.add_argument("--json", action="store_true")
 
@@ -132,12 +136,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_arch = sub.add_parser("arch-check", help="Run 3-layer C architecture and embedded safety gate")
     p_arch.add_argument("root", nargs="?", default=".")
     p_arch.add_argument("--strict", action="store_true")
+    p_arch.add_argument("--explicit-style", action="store_true", help="Warn on implicit !x or if(x) boolean checks")
     p_arch.add_argument("--cppcheck", action="store_true", help="Also run cppcheck if installed")
     p_arch.add_argument("--json", action="store_true")
 
-    p_sz = sub.add_parser("size-gate", help="Enforce ELF32 Flash/RAM budgets and GCC -fstack-usage (*.su) bounds")
+    p_sz = sub.add_parser("size-gate", help="Enforce ELF32 Flash/RAM budgets, -fstack-usage bounds, and DMA SRAM placement")
     p_sz.add_argument("--elf", type=Path)
     p_sz.add_argument("--build-dir", type=Path)
+    p_sz.add_argument("--map", type=Path, help="Optional GNU ld or Keil armlink .map file for DMA placement audit")
+    p_sz.add_argument("--mcu", help="Target MCU family (e.g. STM32F407ZET6, STM32H743VIT6) for default DMA SRAM rules")
     p_sz.add_argument("--hardware-spec", type=Path, help="Optional hardware_spec.json containing memory_budget")
     p_sz.add_argument("--flash-kb", type=float)
     p_sz.add_argument("--ram-kb", type=float)
@@ -145,7 +152,42 @@ def build_parser() -> argparse.ArgumentParser:
     p_sz.add_argument("--max-ram-pct", type=float)
     p_sz.add_argument("--max-func-stack", type=int)
     p_sz.add_argument("--allow-dynamic-stack", action="store_true")
+    p_sz.add_argument("--dma-sram-range", action="append", nargs=2, metavar=("START", "END"), default=[])
+    p_sz.add_argument("--forbidden-dma-range", action="append", nargs=2, metavar=("START", "END"), default=[])
+    p_sz.add_argument("--dma-symbol", action="append", default=[])
     p_sz.add_argument("--json", action="store_true")
+
+    p_pin = sub.add_parser("pin-audit", help="Bidirectionally audit firmware pin macros/.ioc against hardware truth")
+    p_pin.add_argument("truth", type=Path, help="Path to hardware_spec.json, .enet, or flat pinmap JSON")
+    p_pin.add_argument("firmware", type=Path, help="Path to firmware directory, header, or .ioc")
+    p_pin.add_argument("--strict-missing", action="store_true")
+    p_pin.add_argument("--emit-header", type=Path, help="Optional path to write canonical board_pins.h")
+    p_pin.add_argument("--json", action="store_true")
+
+    p_bs = sub.add_parser("build-sync", help="Synchronize single-source build_sources.json with Keil5 .uvprojx and CMake")
+    p_bs.add_argument("app_dir", nargs="?", type=Path, default=Path("app"))
+    p_bs.add_argument("--sources", type=Path)
+    p_bs.add_argument("--uvprojx", type=Path)
+    p_bs.add_argument("--ioc", type=Path)
+    p_bs.add_argument("--hardware-spec", type=Path)
+    p_bs.add_argument("--snapshot-md", type=Path)
+    p_bs.add_argument("--keep-mx-tmp", action="store_true")
+    p_bs.add_argument("--json", action="store_true")
+
+    p_kb = sub.add_parser("keil-build", help="Headlessly build Keil MDK-ARM .uvprojx via UV4.exe and parse errors/warnings")
+    p_kb.add_argument("uvprojx", type=Path)
+    p_kb.add_argument("--uv4-exe", type=Path)
+    p_kb.add_argument("--target")
+    p_kb.add_argument("--rebuild", action="store_true")
+    p_kb.add_argument("--log", type=Path)
+    p_kb.add_argument("--json", action="store_true")
+
+    p_hyg = sub.add_parser("repo-hygiene", help="Verify single-.ioc invariant, zero duplicate compile items, and CubeMX hooks")
+    p_hyg.add_argument("root", nargs="?", type=Path, default=Path("."))
+    p_hyg.add_argument("--expected-ioc")
+    p_hyg.add_argument("--allow-multiple-iocs", action="store_true")
+    p_hyg.add_argument("--bridge", action="append", default=[], help="Check file=tok1,tok2 bridge tokens")
+    p_hyg.add_argument("--json", action="store_true")
 
     p_ht = sub.add_parser("host-test", help="Compile and run pure-C host unit tests under tests/host/")
     p_ht.add_argument("root", nargs="?", default=".")
@@ -221,7 +263,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "ioc-audit":
             parsed = parse_ioc(args.ioc)
             spec = json.loads(args.hardware_spec.read_text(encoding="utf-8-sig")) if args.hardware_spec else None
-            issues = audit_ioc(parsed, spec, require_cmake=args.require_cmake)
+            issues = audit_ioc(
+                parsed,
+                spec,
+                require_cmake=args.require_cmake,
+                require_under_root=args.require_under_root,
+            )
             md = render_ioc_markdown(parsed, issues)
             if args.out_md:
                 args.out_md.parent.mkdir(parents=True, exist_ok=True)
@@ -250,25 +297,74 @@ def main(argv: list[str] | None = None) -> int:
             _emit(rep, True)
             return 0
         if args.cmd == "arch-check":
-            rep = scan_architecture(args.root)
+            rep = scan_architecture(args.root, check_explicit_style=args.explicit_style)
             if args.cppcheck:
                 rep["cppcheck"] = run_cppcheck(args.root)
             _emit(rep, True)
             return int(rep["errors"] > 0 or (args.strict and rep["warnings"] > 0))
         if args.cmd == "size-gate":
             budget: dict[str, Any] = {}
+            spec_mcu: str | None = None
             if args.hardware_spec:
                 spec = json.loads(args.hardware_spec.read_text(encoding="utf-8-sig"))
-                budget = dict(spec.get("memory_budget") or {})
+                budget = resolve_memory_budget(dict(spec.get("memory_budget") or {}))
+                spec_mcu = spec.get("mcu")
             rep = evaluate_size_gate(
                 elf_path=args.elf,
                 build_dir=args.build_dir,
+                map_path=args.map,
+                mcu=args.mcu or spec_mcu,
                 flash_kb=args.flash_kb if args.flash_kb is not None else budget.get("flash_kb"),
                 ram_kb=args.ram_kb if args.ram_kb is not None else budget.get("ram_kb"),
                 max_flash_pct=args.max_flash_pct if args.max_flash_pct is not None else float(budget.get("max_flash_pct", 85.0)),
                 max_ram_pct=args.max_ram_pct if args.max_ram_pct is not None else float(budget.get("max_ram_pct", 85.0)),
                 max_func_stack=args.max_func_stack if args.max_func_stack is not None else int(budget.get("max_func_stack_bytes", 512)),
                 forbid_dynamic_stack=not args.allow_dynamic_stack,
+                dma_allowed_ranges=args.dma_sram_range or budget.get("dma_allowed_ranges"),
+                dma_forbidden_ranges=args.forbidden_dma_range or budget.get("dma_forbidden_ranges"),
+                dma_symbols=args.dma_symbol or budget.get("dma_symbols"),
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "pin-audit":
+            if args.emit_header:
+                generate_board_pins_header(args.truth, out_path=args.emit_header)
+            rep = audit_pin_contract(args.truth, args.firmware, strict_missing=args.strict_missing)
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "build-sync":
+            rep = sync_dual_build(
+                args.app_dir,
+                sources_file=args.sources,
+                uvprojx_path=args.uvprojx,
+                ioc_path=args.ioc,
+                hardware_spec=args.hardware_spec,
+                snapshot_md=args.snapshot_md,
+                clean_mx_tmp=not args.keep_mx_tmp,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "keil-build":
+            rep = run_keil_build(
+                args.uvprojx,
+                uv4_exe=args.uv4_exe,
+                target=args.target,
+                rebuild=args.rebuild,
+                log_path=args.log,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "repo-hygiene":
+            bridge_map: dict[str, list[str]] = {}
+            for item in args.bridge:
+                if "=" in item:
+                    fp, toks = item.split("=", 1)
+                    bridge_map[fp.strip()] = [t.strip() for t in toks.split(",") if t.strip()]
+            rep = check_repo_hygiene(
+                args.root,
+                expected_ioc=args.expected_ioc,
+                allow_multiple_iocs=args.allow_multiple_iocs,
+                bridge_checks=bridge_map or None,
             )
             _emit(rep, True)
             return 0 if rep["passed"] else 2

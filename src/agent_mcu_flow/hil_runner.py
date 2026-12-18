@@ -11,10 +11,13 @@ from typing import Any
 
 from agent_mcu_flow.arch_check import scan_architecture
 from agent_mcu_flow.cubemx import audit_ioc, parse_ioc, render_ioc_markdown
+from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
 from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
 from agent_mcu_flow.host_test import run_host_tests
+from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
-from agent_mcu_flow.size_gate import evaluate_size_gate
+from agent_mcu_flow.pin_contract import audit_pin_contract
+from agent_mcu_flow.size_gate import evaluate_size_gate, resolve_memory_budget
 from agent_mcu_flow.svd import (
     JLinkCommanderBackend,
     MockBackend,
@@ -481,9 +484,83 @@ def run_hil_flow(
 
     # ==================== 1. Software Gates (Real Mode) ====================
 
+    if gates.get("repo_hygiene"):
+        st_t0 = time.perf_counter()
+        hyg_cfg = gates["repo_hygiene"] if isinstance(gates["repo_hygiene"], dict) else {}
+        rep = check_repo_hygiene(
+            base_dir,
+            expected_ioc=hyg_cfg.get("expected_ioc"),
+            allow_multiple_iocs=bool(hyg_cfg.get("allow_multiple_iocs", False)),
+            bridge_checks=hyg_cfg.get("bridge_checks"),
+            check_duplicates=bool(hyg_cfg.get("check_duplicates", True)),
+        )
+        art = _write_json(ev_dir / "repo_hygiene.json", rep)
+        artifacts.append(art)
+        ok = bool(rep["passed"])
+        stages.append(
+            {
+                "name": "repo_hygiene",
+                "kind": "software",
+                "status": "passed" if ok else "failed",
+                "elapsed_ms": round((time.perf_counter() - st_t0) * 1000.0, 2),
+                "summary": f"iocs={len(rep['ioc_files'])}, errors={rep['errors']}, warnings={rep['warnings']}",
+                "planned_commands": [["agent-mcu", "repo-hygiene", str(base_dir), "--json"]],
+                "artifacts": [art],
+                "details": {"errors": rep["errors"], "warnings": rep["warnings"]},
+                "error": None if ok else f"Repository hygiene failed with {rep['errors']} error(s)",
+            }
+        )
+
+    if gates.get("build_sync"):
+        bs_cfg = gates["build_sync"] if isinstance(gates["build_sync"], dict) else {}
+        bs_app = _resolve_path(base_dir, bs_cfg.get("app_dir", "app"))
+        planned_bs = [["agent-mcu", "build-sync", str(bs_app), "--json"]]
+        if dry_run:
+            stages.append(
+                {
+                    "name": "build_sync",
+                    "kind": "software",
+                    "status": "skipped",
+                    "elapsed_ms": 0.0,
+                    "summary": "Skipped (dry_run); dual-build sync not executed",
+                    "planned_commands": planned_bs,
+                    "artifacts": [],
+                    "details": {"reason": "dry_run"},
+                    "error": None,
+                }
+            )
+        else:
+            st_t0 = time.perf_counter()
+            rep = sync_dual_build(
+                bs_app,
+                sources_file=_resolve_path(base_dir, bs_cfg["sources_file"]) if bs_cfg.get("sources_file") else None,
+                uvprojx_path=_resolve_path(base_dir, bs_cfg["uvprojx"]) if bs_cfg.get("uvprojx") else None,
+                ioc_path=_resolve_path(base_dir, bs_cfg["ioc_path"]) if bs_cfg.get("ioc_path") else None,
+                hardware_spec=_resolve_path(base_dir, bs_cfg["hardware_spec"]) if bs_cfg.get("hardware_spec") else None,
+                snapshot_md=_resolve_path(base_dir, bs_cfg["snapshot_md"]) if bs_cfg.get("snapshot_md") else None,
+            )
+            art = _write_json(ev_dir / "build_sync.json", rep)
+            artifacts.append(art)
+            ok = bool(rep["passed"])
+            stages.append(
+                {
+                    "name": "build_sync",
+                    "kind": "software",
+                    "status": "passed" if ok else "failed",
+                    "elapsed_ms": round((time.perf_counter() - st_t0) * 1000.0, 2),
+                    "summary": f"cubemx_c={rep['cubemx_c_count']}, dups_removed={rep['duplicates_removed']}",
+                    "planned_commands": planned_bs,
+                    "artifacts": [art],
+                    "details": rep,
+                    "error": None if ok else "Dual-build sync failed IOC audit",
+                }
+            )
+
     if gates.get("arch_check"):
         st_t0 = time.perf_counter()
-        rep = scan_architecture(base_dir)
+        arch_root = _resolve_path(base_dir, gates.get("arch_root", ".")) if gates.get("arch_root") else base_dir
+        explicit_style = bool(gates.get("arch_explicit_style", False))
+        rep = scan_architecture(arch_root, check_explicit_style=explicit_style)
         art = _write_json(ev_dir / "arch_check.json", rep)
         artifacts.append(art)
         strict = bool(gates.get("arch_strict", False))
@@ -495,7 +572,7 @@ def run_hil_flow(
                 "status": "passed" if ok else "failed",
                 "elapsed_ms": round((time.perf_counter() - st_t0) * 1000.0, 2),
                 "summary": f"files={rep['files']}, errors={rep['errors']}, warnings={rep['warnings']}",
-                "planned_commands": [["agent-mcu", "arch-check", str(base_dir), "--json"]],
+                "planned_commands": [["agent-mcu", "arch-check", str(arch_root), "--json"]],
                 "artifacts": [art],
                 "details": {"files": rep["files"], "errors": rep["errors"], "warnings": rep["warnings"]},
                 "error": None if ok else f"Architecture gate failed (errors={rep['errors']}, warnings={rep['warnings']})",
@@ -508,7 +585,12 @@ def run_hil_flow(
         spec_p = _resolve_path(base_dir, gates["hardware_spec"]) if gates.get("hardware_spec") else None
         spec_data = json.loads(spec_p.read_text(encoding="utf-8-sig")) if (spec_p and spec_p.is_file()) else None
         parsed = parse_ioc(ioc_p)
-        issues = audit_ioc(parsed, spec_data, require_cmake=bool(gates.get("require_cmake", False)))
+        issues = audit_ioc(
+            parsed,
+            spec_data,
+            require_cmake=bool(gates.get("require_cmake", False)),
+            require_under_root=bool(gates.get("require_under_root", False)),
+        )
         err_cnt = sum(1 for item in issues if item["level"] == "E")
         warn_cnt = sum(1 for item in issues if item["level"] == "W")
         art_json = _write_json(ev_dir / "ioc_audit.json", {"parsed": parsed, "issues": issues, "errors": err_cnt})
@@ -526,6 +608,29 @@ def run_hil_flow(
                 "artifacts": [art_json, art_md],
                 "details": {"errors": err_cnt, "warnings": warn_cnt, "swd_enabled": parsed["swd_enabled"]},
                 "error": None if ok else f"CubeMX .ioc audit failed with {err_cnt} error(s)",
+            }
+        )
+
+    if gates.get("pin_audit"):
+        st_t0 = time.perf_counter()
+        pa_cfg = gates["pin_audit"] if isinstance(gates["pin_audit"], dict) else {}
+        truth_p = _resolve_path(base_dir, pa_cfg.get("truth", "docs/hardware_spec.json"))
+        fw_p = _resolve_path(base_dir, pa_cfg.get("firmware", "."))
+        rep = audit_pin_contract(truth_p, fw_p, strict_missing=bool(pa_cfg.get("strict_missing", False)))
+        art = _write_json(ev_dir / "pin_audit.json", rep)
+        artifacts.append(art)
+        ok = bool(rep["passed"])
+        stages.append(
+            {
+                "name": "pin_audit",
+                "kind": "software",
+                "status": "passed" if ok else "failed",
+                "elapsed_ms": round((time.perf_counter() - st_t0) * 1000.0, 2),
+                "summary": f"matched={rep['matched_count']}/{rep['truth_pin_count']}, errors={rep['errors']}, warnings={rep['warnings']}",
+                "planned_commands": [["agent-mcu", "pin-audit", str(truth_p), str(fw_p), "--json"]],
+                "artifacts": [art],
+                "details": {"errors": rep["errors"], "warnings": rep["warnings"], "matched_count": rep["matched_count"]},
+                "error": None if ok else f"Pin contract audit failed with {rep['errors']} error(s)",
             }
         )
 
@@ -640,10 +745,67 @@ def run_hil_flow(
                 }
             )
 
+    if gates.get("keil_build"):
+        kb_cfg = gates["keil_build"] if isinstance(gates["keil_build"], dict) else {}
+        uvp = _resolve_path(base_dir, kb_cfg["uvprojx"])
+        planned_keil = [["agent-mcu", "keil-build", str(uvp), "--json"]]
+        if dry_run:
+            stages.append(
+                {
+                    "name": "keil_build",
+                    "kind": "build",
+                    "status": "skipped",
+                    "elapsed_ms": 0.0,
+                    "summary": "Skipped (dry_run); Keil UV4 build not executed",
+                    "planned_commands": planned_keil,
+                    "artifacts": [],
+                    "details": {"reason": "dry_run"},
+                    "error": None,
+                }
+            )
+        else:
+            st_t0 = time.perf_counter()
+            rep = run_keil_build(
+                uvp,
+                uv4_exe=kb_cfg.get("uv4_exe"),
+                target=kb_cfg.get("target"),
+                rebuild=bool(kb_cfg.get("rebuild", False)),
+                log_path=ev_dir / "keil_build.log",
+            )
+            art = _write_json(ev_dir / "keil_build.json", rep)
+            artifacts.append(art)
+            if not rep["available"] and kb_cfg.get("optional", True):
+                kb_status = "skipped"
+                kb_err = None
+                kb_summary = f"Skipped: {rep.get('reason', 'UV4.exe not available')}"
+            elif rep["passed"]:
+                kb_status = "passed"
+                kb_err = None
+                kb_summary = f"0 Error(s), {rep.get('warnings', 0)} Warning(s)"
+            else:
+                kb_status = "failed"
+                kb_err = rep.get("reason") or f"Keil build failed ({rep.get('errors', 1)} error(s))"
+                kb_summary = kb_err
+            stages.append(
+                {
+                    "name": "keil_build",
+                    "kind": "build",
+                    "status": kb_status,
+                    "elapsed_ms": round((time.perf_counter() - st_t0) * 1000.0, 2),
+                    "summary": kb_summary,
+                    "planned_commands": planned_keil,
+                    "artifacts": [art],
+                    "details": rep,
+                    "error": kb_err,
+                }
+            )
+
     if gates.get("size_gate"):
         sg_cfg = gates["size_gate"] if isinstance(gates["size_gate"], dict) else {}
+        norm_sg = resolve_memory_budget(sg_cfg)
         elf_path = _resolve_path(base_dir, sg_cfg["elf"]) if sg_cfg.get("elf") else _locate_firmware_image(base_dir, build_cfg, prefer_elf=True)
         b_dir = _resolve_path(base_dir, sg_cfg.get("build_dir") or build_cfg.get("dir", "build"))
+        map_path = _resolve_path(base_dir, sg_cfg["map"]) if sg_cfg.get("map") else None
         planned_size = [["agent-mcu", "size-gate", "--elf", str(elf_path or "<firmware.elf>"), "--build-dir", str(b_dir)]]
         if dry_run and (elf_path is None or not elf_path.is_file()):
             stages.append(
@@ -680,12 +842,17 @@ def run_hil_flow(
                     rep = evaluate_size_gate(
                         elf_path=elf_path,
                         build_dir=b_dir if b_dir.is_dir() else None,
-                        flash_kb=sg_cfg.get("flash_kb"),
-                        ram_kb=sg_cfg.get("ram_kb"),
-                        max_flash_pct=float(sg_cfg.get("max_flash_pct", 85.0)),
-                        max_ram_pct=float(sg_cfg.get("max_ram_pct", 85.0)),
-                        max_func_stack=int(sg_cfg.get("max_func_stack_bytes", sg_cfg.get("max_func_stack", 512))),
+                        map_path=map_path if (map_path and map_path.is_file()) else None,
+                        mcu=sg_cfg.get("mcu") or device or None,
+                        flash_kb=norm_sg.get("flash_kb"),
+                        ram_kb=norm_sg.get("ram_kb"),
+                        max_flash_pct=float(norm_sg.get("max_flash_pct", 85.0)),
+                        max_ram_pct=float(norm_sg.get("max_ram_pct", 85.0)),
+                        max_func_stack=int(norm_sg.get("max_func_stack_bytes", 512)),
                         forbid_dynamic_stack=bool(sg_cfg.get("forbid_dynamic_stack", True)),
+                        dma_allowed_ranges=norm_sg.get("dma_allowed_ranges"),
+                        dma_forbidden_ranges=norm_sg.get("dma_forbidden_ranges"),
+                        dma_symbols=norm_sg.get("dma_symbols"),
                     )
                     art_sz = _write_json(ev_dir / "size_gate.json", rep)
                     artifacts.append(art_sz)
