@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.2."""
+"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.4."""
 from __future__ import annotations
 
 import argparse
@@ -20,6 +20,8 @@ from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.mcp_server import serve_stdio
 from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
 from agent_mcu_flow.probes import list_probes
+from agent_mcu_flow.rtos_audit import audit_rtos
+from agent_mcu_flow.rtt_bridge import audit_rtt_file, audit_rtt_log
 from agent_mcu_flow.scaffold import SUPPORTED_TRACKS, scaffold_project
 from agent_mcu_flow.size_gate import evaluate_size_gate, resolve_memory_budget
 from agent_mcu_flow.svd import (
@@ -137,6 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_arch.add_argument("root", nargs="?", default=".")
     p_arch.add_argument("--strict", action="store_true")
     p_arch.add_argument("--explicit-style", action="store_true", help="Warn on implicit !x or if(x) boolean checks")
+    p_arch.add_argument("--bsp-layer-check", action="store_true", help="Forbid vendor HAL includes inside bsp_*.c/h files")
     p_arch.add_argument("--cppcheck", action="store_true", help="Also run cppcheck if installed")
     p_arch.add_argument("--json", action="store_true")
 
@@ -198,6 +201,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_log = sub.add_parser("log-analyze", help="Analyze RTT/serial log for [BOOT], [FSM] timelines, and errors")
     p_log.add_argument("log_file", help="Path to log file or '-' for stdin")
     p_log.add_argument("--json", action="store_true")
+
+    p_rtos = sub.add_parser("rtos-audit", help="Audit FreeRTOSConfig.h, task stack heap budget, NVIC FromISR priorities, and safety hooks")
+    p_rtos.add_argument("root", nargs="?", default=".", help="Project root directory or path to FreeRTOSConfig.h")
+    p_rtos.add_argument("--config", type=Path, help="Optional explicit path to FreeRTOSConfig.h")
+    p_rtos.add_argument("--strict", action="store_true", help="Treat disabled stack overflow and malloc failed hooks as errors")
+    p_rtos.add_argument("--json", action="store_true")
+
+    p_rtt = sub.add_parser("rtt-audit", help="Audit raw RTT logs or Pyqt_Rtt_Viewer v2.0 JSONL logs for panics, boot loops, and channel stats")
+    p_rtt.add_argument("log_file", help="Path to RTT raw/JSONL log file or '-' for stdin")
+    p_rtt.add_argument("--format", choices=["auto", "raw", "jsonl"], default="auto")
+    p_rtt.add_argument("--json", action="store_true")
 
     p_hil = sub.add_parser("hil-run", help="Execute declarative mcu_flow.json closed-loop HIL verification")
     p_hil.add_argument("config", type=Path, help="Path to mcu_flow.json")
@@ -297,7 +311,11 @@ def main(argv: list[str] | None = None) -> int:
             _emit(rep, True)
             return 0
         if args.cmd == "arch-check":
-            rep = scan_architecture(args.root, check_explicit_style=args.explicit_style)
+            rep = scan_architecture(
+                args.root,
+                check_explicit_style=args.explicit_style,
+                bsp_layer_check=args.bsp_layer_check,
+            )
             if args.cppcheck:
                 rep["cppcheck"] = run_cppcheck(args.root)
             _emit(rep, True)
@@ -375,6 +393,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "log-analyze":
             text = sys.stdin.read() if args.log_file == "-" else Path(args.log_file).read_text(encoding="utf-8-sig", errors="replace")
             rep = analyze_log(text)
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "rtos-audit":
+            rep = audit_rtos(args.root, config_path=args.config, strict=args.strict)
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "rtt-audit":
+            if args.log_file == "-":
+                rep = audit_rtt_log(sys.stdin.read(), fmt=args.format)
+            else:
+                rep = audit_rtt_file(args.log_file, fmt=args.format)
             _emit(rep, True)
             return 0 if rep["passed"] else 2
         if args.cmd == "hil-run":

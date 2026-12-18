@@ -31,6 +31,16 @@ _BANNED_C_FUNC_RE = re.compile(r"(?<!->)(?<!\.)\b(strcpy|strcat|sprintf|gets)\s*
 _HEAP_CALL_RE = re.compile(r"(?<!->)(?<!\.)\b(malloc|calloc|realloc|free)\s*\(")
 _EXPLICIT_NEG_RE = re.compile(r"\b(?:if|while)\s*\(\s*!")
 _IMPLICIT_BOOL_RE = re.compile(r"\b(?:if|while)\s*\(\s*([A-Za-z_]\w*)\s*\)")
+_VENDOR_HAL_INCLUDE_RE = re.compile(
+    r"(?:^|/)(?:"
+    r"stm32[a-z0-9_]*\.h|"
+    r"ti_msp_dl_config\.h|"
+    r"ti/driverlib/[a-z0-9_]+\.h|"
+    r"driver/(?:gpio|uart|spi_master|spi_slave|i2c|i2c_master|adc|ledc|gptimer|twai|rmt|pcnt|dac|sdmmc|mcpwm|i2s|can|timer|periph_ctrl)\.h|"
+    r"ch32v[a-z0-9_]*\.h"
+    r")$",
+    re.IGNORECASE,
+)
 
 
 def _find_bare_polling_while(line: str) -> str | None:
@@ -146,6 +156,7 @@ def scan_architecture(
     include_dirs: list[Path] | None = None,
     *,
     check_explicit_style: bool = False,
+    bsp_layer_check: bool = False,
 ) -> dict[str, Any]:
     root_p = Path(root).resolve()
     issues: list[Issue] = []
@@ -165,16 +176,26 @@ def scan_architecture(
     layered = 0
     inc_dirs = list(include_dirs or [])
     for base_candidate in (root_p, root_p / "user", root_p / "app" / "user"):
-        for sub in ("config", "driver", "application", "task"):
+        for sub in ("config", "driver", "bsp", "application", "task"):
             d = base_candidate / sub
             if d.is_dir() and d not in inc_dirs:
                 inc_dirs.append(d)
 
+    def _effective_layer(path_rel: str | Path) -> str | None:
+        base_layer = layer_of(path_rel)
+        if base_layer is not None or not bsp_layer_check:
+            return base_layer
+        parts_low = [p.casefold() for p in Path(str(path_rel).replace("\\", "/")).parts]
+        if "bsp" in parts_low:
+            return "driver"
+        return None
+
     for source in sources:
         rel = source.relative_to(root_p).as_posix()
-        layer = layer_of(rel)
+        layer = _effective_layer(rel)
         if layer is not None:
             layered += 1
+        is_bsp_file = source.name.lower().startswith("bsp_") and source.suffix.lower() in EXTS
         try:
             raw = source.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError) as exc:
@@ -190,14 +211,24 @@ def scan_architecture(
             target_layer = None
             if target is not None:
                 try:
-                    target_layer = layer_of(target.relative_to(root_p))
+                    target_layer = _effective_layer(target.relative_to(root_p))
                 except ValueError:
                     pass
             else:
                 unresolved += 1
-                target_layer = layer_of(include)
+                target_layer = _effective_layer(include)
                 if ambiguous:
                     issues.append(Issue(rel, line, "I", "DEP004", f"Ambiguous header: {include}"))
+            if bsp_layer_check and is_bsp_file and _VENDOR_HAL_INCLUDE_RE.search(include):
+                issues.append(
+                    Issue(
+                        rel,
+                        line,
+                        "E",
+                        "BSP001",
+                        f"Hardware-agnostic BSP file '{source.name}' must not directly include vendor HAL header: {include}",
+                    )
+                )
             if layer == "driver" and target_layer in {"application", "task"}:
                 issues.append(Issue(rel, line, "E", "DEP001", f"driver must not depend on {target_layer}: {include}"))
             elif layer == "application" and target_layer == "task":

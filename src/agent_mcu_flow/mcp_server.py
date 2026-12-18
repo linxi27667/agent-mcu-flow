@@ -1,4 +1,4 @@
-"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.2 tools."""
+"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.4 tools."""
 from __future__ import annotations
 
 import json
@@ -18,6 +18,8 @@ from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
 from agent_mcu_flow.probes import list_probes
+from agent_mcu_flow.rtos_audit import audit_rtos
+from agent_mcu_flow.rtt_bridge import audit_rtt_file, audit_rtt_log
 from agent_mcu_flow.scaffold import SUPPORTED_TRACKS, scaffold_project
 from agent_mcu_flow.size_gate import evaluate_size_gate, resolve_memory_budget
 from agent_mcu_flow.svd import (
@@ -159,12 +161,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mcu_arch_check",
-        "description": "Verify 3-layer embedded C architecture boundaries and embedded safety rules (SAFE001/MEM001/LOOP001 + optional explicit style & cppcheck).",
+        "description": "Verify 3-layer embedded C architecture boundaries and embedded safety rules (SAFE001/MEM001/LOOP001 + optional explicit style, BSP-APP-TASK check & cppcheck).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "root": {"type": "string", "default": "."},
                 "explicit_style": {"type": "boolean", "default": False},
+                "bsp_layer_check": {"type": "boolean", "default": False},
                 "cppcheck": {"type": "boolean", "default": False},
             },
         },
@@ -299,6 +302,30 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "mcu_rtos_audit",
+        "description": "Audit FreeRTOSConfig.h macros, dynamic task stack heap budget, NVIC preemption priorities for FromISR calls, and stack/malloc safety hooks.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "default": "."},
+                "config_path": {"type": "string"},
+                "strict": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "mcu_rtt_audit",
+        "description": "Audit raw RTT logs or Pyqt_Rtt_Viewer v2.0 decode-log JSONL files for panics, boot/watchdog reset loops, log-level histograms, and channel stats.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "log_path": {"type": "string"},
+                "log_text": {"type": "string"},
+                "format": {"type": "string", "enum": ["auto", "raw", "jsonl"], "default": "auto"},
+            },
+        },
+    },
 ]
 
 
@@ -372,7 +399,11 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Provide log_path or log_text")
         return decode_esp32_fault(text, elf_path=args.get("elf"), chip=args.get("chip", "esp32s3"))
     if name == "mcu_arch_check":
-        rep = scan_architecture(args.get("root", "."), check_explicit_style=bool(args.get("explicit_style", False)))
+        rep = scan_architecture(
+            args.get("root", "."),
+            check_explicit_style=bool(args.get("explicit_style", False)),
+            bsp_layer_check=bool(args.get("bsp_layer_check", False)),
+        )
         if args.get("cppcheck"):
             rep["cppcheck"] = run_cppcheck(args.get("root", "."))
         return rep
@@ -457,6 +488,20 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             allow_multiple_iocs=bool(args.get("allow_multiple_iocs", False)),
             bridge_checks=args.get("bridge_checks"),
         )
+    if name == "mcu_rtos_audit":
+        return audit_rtos(
+            args.get("root", "."),
+            config_path=args.get("config_path"),
+            strict=bool(args.get("strict", False)),
+        )
+    if name == "mcu_rtt_audit":
+        text = args.get("log_text")
+        fmt = str(args.get("format", "auto"))
+        if text is None and args.get("log_path"):
+            return audit_rtt_file(args["log_path"], fmt=fmt)
+        if text is None:
+            raise ValueError("Provide log_path or log_text")
+        return audit_rtt_log(text, fmt=fmt)
     raise ValueError(f"Unknown MCP tool: {name}")
 
 

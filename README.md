@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 21 subcommands) + **20-tool** stdio MCP server (`agent-mcu mcp`), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` DMA/FreeRTOS NVIC auditor, ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
+**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 23 subcommands) + **22-tool** stdio MCP server (`agent-mcu mcp`), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` + FreeRTOS C/header static auditor (`ioc-audit`, `rtos-audit`), raw + `Pyqt_Rtt_Viewer v2.0` JSONL RTT bridge (`rtt-audit`), ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
 
 Part of the `agent-*` cross-surface & hardware-to-firmware automation suite:
 - [`agent-eda-flow`](https://github.com/linxi27667/agent-eda-flow) — EasyEDA Pro schematic, EMC circuit blocks & 4-layer PCB / MCU handoff automation
@@ -22,7 +22,7 @@ Instead of fragmenting MCU support across diverging Git branches, `agent-mcu-flo
 
 ```text
 agent-mcu-flow/
-├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI, 20-tool MCP, Pin Contract, Dual-Build Sync, Hygiene, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
+├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI, 22-tool MCP, Pin Contract, Dual-Build Sync, Hygiene, RTOS/RTT Audit, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
 ├── targets/                     # Pluggable MCU packs (add a new chip = add 1 folder, zero merge conflicts)
 │   ├── stm32/                   # 5 Golden CubeMX .ioc clock bases (F1/F4/G4/H7) + UM1718 CLI + J-Link/SVD
 │   ├── esp32/                   # ESP32/S2/S3/C3/C6/P4 anti-bricking pinmap audit + Guru Meditation decoder + ESP-IDF scripts
@@ -37,7 +37,7 @@ agent-mcu-flow/
 
 ---
 
-## Core Capabilities (`v0.3.0`)
+## Core Capabilities (`v0.4.0`)
 
 1. **Bidirectional EDA-to-MCU Pin Contract & Industrial CubeMX Audits**:
    - `agent-mcu pin-audit <hardware_spec.json|.enet> <firmware_dir>`: Detects post-revision pin drift (`PIN_DRIFT`), duplicate pin bindings (`PIN_DUP`), signal conflicts (`PIN_SIGNAL_CONFLICT`), and reserved-pin misuse (`PIN_RESERVED`) across `board_pins.h`, `board_config.h`, CubeMX `main.h`, and `.ioc`, and emits canonical `board_pins.h` with SHA-256 provenance.
@@ -47,11 +47,13 @@ agent-mcu-flow/
    - `agent-mcu build-sync <app_dir>`: Treats `build_sources.json` as the single source of truth to idempotently update Keil5 `.uvprojx` (Arm Compiler 6, C11, MicroLIB, custom `.sct`, RVDS→GCC `port.c` swap, duplicate `<File>` deduplication) and generate `cmake/cubemx_auto.cmake`, `cmake/user_app.cmake` (`-Werror -fstack-usage` on self-authored code), and `cmake/variants.cmake` (single codebase → N production `.hex` images).
    - `agent-mcu keil-build`: Headless `UV4.exe` execution with structured `Error(s)` / `Warning(s)` log diagnostics.
    - `agent-mcu repo-hygiene`: Enforces single-`.ioc` invariant (`HYG001`), catches stray `MXTmpFiles` / nested CubeMX dirs (`HYG002`), duplicate compile entries (`HYG003`), intact `USER CODE` bridges (`HYG004`), and FreeRTOS safety hooks (`HYG005`).
-3. **Shift-Left Memory, DMA SRAM & Architecture Gates**:
+3. **FreeRTOS Static/NVIC Audit, Shift-Left Memory & Architecture Gates**:
+   - `agent-mcu rtos-audit <project_dir> [--strict]`: Parses `FreeRTOSConfig.h` macros (`configTOTAL_HEAP_SIZE`, `configMINIMAL_STACK_SIZE`, `configMAX_PRIORITIES`, `configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY`, `configKERNEL_INTERRUPT_PRIORITY`, `configCHECK_FOR_STACK_OVERFLOW`, `configUSE_MALLOC_FAILED_HOOK`), calculates `xTaskCreate`/`xTaskCreateStatic` stack allocations (`RTOS_HEAP_OVERCOMMIT` / `RTOS_HEAP_HIGH`), flags `HAL_NVIC_SetPriority`/`NVIC_SetPriority` `< configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY` when `*_IRQHandler` calls `FromISR` APIs (`RTOS_NVIC_PRIORITY_VIOLATION`), and enforces stack-overflow/malloc-failed safety hooks.
    - `agent-mcu size-gate --elf <fw.elf> --map <fw.map> --mcu STM32F407ZET6`: Enforces ELF32 Flash/RAM budgets, GCC `-fstack-usage` (`*.su`) bounds, and `.map` (GNU ld + Keil armlink) DMA placement audit (`DMA_MEM001` — catches DMA buffers accidentally placed in STM32F4 CCMRAM `0x10000000` or STM32H7 DTCM `0x20000000`).
-   - `agent-mcu arch-check --strict [--explicit-style]`: Layer-accurate 3-layer boundary gate (`config/ -> driver/ -> application/ -> task/`, supports both flat and `app/user/` decoupled layouts while auto-skipping `third_party/` & `MDK-ARM/`), `SAFE001`/`MEM001`/`LOOP001`, optional `--explicit-style` (`STYLE001`/`STYLE002`) and `cppcheck`.
+   - `agent-mcu arch-check --strict [--explicit-style] [--bsp-layer-check]`: Layer-accurate 3-layer boundary gate (`config/ -> driver/bsp/ -> application/ -> task/`, supports both flat and `app/user/` decoupled layouts while auto-skipping `third_party/` & `MDK-ARM/`), `SAFE001`/`MEM001`/`LOOP001`, optional `--bsp-layer-check` (`BSP001` — forbids vendor HAL headers inside `bsp_*.c`/`bsp_*.h` for `BSP-APP-TASK` portability), optional `--explicit-style` (`STYLE001`/`STYLE002`), and `cppcheck`.
    - `agent-mcu host-test`: Compile & run pure-C11 unit tests (`HOST_TEST=1`, `HOST_UNIT_TEST=1`) for FSMs and lock-free ring buffers on PC in milliseconds.
-4. **Hardware Truth, Diagnostics & Declarative Closed-Loop HIL Runner**:
+4. **Hardware Truth, RTT Telemetry Bridge & Declarative Closed-Loop HIL Runner**:
+   - `agent-mcu rtt-audit <rtt.log|rtt.jsonl>`: Parses both raw SEGGER RTT logs and `Pyqt_Rtt_Viewer v2.0` (`rtt-viewer-cli decode-log --jsonl`) JSONL captures for per-channel stats, `E/W/I/D` level histograms, repeated boot banners / `IWDG`/`WWDG` reset loops, and `HardFault`/`BusFault`/`MemManage`/`UsageFault`/`assert_failed`/`Guru Meditation`/`Backtrace` panic signatures with actionable next steps.
    - `agent-mcu probe-list` / `svd-query` / `svd-read --expect` / `clock-check` / `fault-decode` (Cortex-M0+/M3/M4/M7/M33) / `esp-pin-audit` / `esp-fault-decode` / `log-analyze` / `hil-run mcu_flow.json --confirm-output-safe`.
 
 ---
@@ -81,13 +83,17 @@ uv run agent-mcu hil-run ./my_dual_fw/mcu_flow.json --dry-run --json
 # 5. Enforce ELF32 Flash/RAM + -fstack-usage + DMA SRAM placement gate
 uv run agent-mcu size-gate --elf <firmware.elf> --map <firmware.map> --build-dir <build_dir> --hardware-spec <hardware_spec.json> --json
 
-# 6. Start 20-tool zero-dependency stdio MCP server
+# 6. Audit FreeRTOS config/heap/NVIC and RTT raw or JSONL logs
+uv run agent-mcu rtos-audit ./my_dual_fw/app --strict --json
+uv run agent-mcu rtt-audit ./rtt_capture.jsonl --json
+
+# 7. Start 22-tool zero-dependency stdio MCP server
 uv run agent-mcu mcp
 ```
 
-## MCP Server Tools (`agent-mcu mcp`, 20 Tools)
+## MCP Server Tools (`agent-mcu mcp`, 22 Tools)
 
-`mcu_detect_env` · `mcu_probe_list` · `mcu_svd_query` · `mcu_svd_read` · `mcu_clock_check` · `mcu_fault_decode` · `mcu_ioc_audit` · `mcu_cubemx_apply` · `mcu_esp_pin_audit` · `mcu_esp_fault_decode` · `mcu_arch_check` · `mcu_size_gate` · `mcu_host_test` · `mcu_log_analyze` · `mcu_hil_run` · `mcu_scaffold` · `mcu_pin_audit` · `mcu_build_sync` · `mcu_keil_build` · `mcu_repo_hygiene`
+`mcu_detect_env` · `mcu_probe_list` · `mcu_svd_query` · `mcu_svd_read` · `mcu_clock_check` · `mcu_fault_decode` · `mcu_ioc_audit` · `mcu_cubemx_apply` · `mcu_esp_pin_audit` · `mcu_esp_fault_decode` · `mcu_arch_check` · `mcu_size_gate` · `mcu_host_test` · `mcu_log_analyze` · `mcu_hil_run` · `mcu_scaffold` · `mcu_pin_audit` · `mcu_build_sync` · `mcu_keil_build` · `mcu_repo_hygiene` · `mcu_rtos_audit` · `mcu_rtt_audit`
 
 ## Real Hardware Bring-Up Checklist
 

@@ -54,8 +54,8 @@ jobs:
       - name: Run architecture, CubeMX .ioc, ESP32 pinmap, and declarative HIL dry-run gates
         run: |
           uv run agent-mcu arch-check examples/stm32f407-dual-track/track_a_cubemx_cmake --strict
-          uv run agent-mcu arch-check examples/stm32f407-dual-track/track_b_baremetal_reg --strict
-          uv run agent-mcu arch-check examples/esp32s3-idf-pilot --strict
+          uv run agent-mcu arch-check examples/stm32f407-dual-track/track_b_baremetal_reg --strict --bsp-layer-check
+          uv run agent-mcu arch-check examples/esp32s3-idf-pilot --strict --bsp-layer-check
           uv run agent-mcu ioc-audit examples/stm32f407-dual-track/track_a_cubemx_cmake/stm32f407_pilot.ioc --hardware-spec examples/stm32f407-dual-track/hardware_spec.json --require-cmake --json
           uv run agent-mcu cubemx-apply examples/stm32f407-dual-track/hardware_spec.json --out-dir /tmp/cubemx_plan_out --json
           uv run agent-mcu esp-pin-audit examples/esp32s3-idf-pilot/docs/pinmap.json --json
@@ -63,7 +63,7 @@ jobs:
           uv run agent-mcu hil-run examples/esp32s3-idf-pilot/mcu_flow.json --dry-run --evidence-dir /tmp/ev_esp32 --json
           uv run agent-mcu scaffold --track stm32-cubemx-dual --out /tmp/dual_pilot --name dual_fw --mcu STM32F407ZET6 --json
           uv run agent-mcu repo-hygiene /tmp/dual_pilot --json
-          uv run agent-mcu arch-check /tmp/dual_pilot/app/user --strict --explicit-style --json
+          uv run agent-mcu arch-check /tmp/dual_pilot/app/user --strict --explicit-style --bsp-layer-check --json
           uv run agent-mcu pin-audit /tmp/dual_pilot/docs/hardware_spec.json /tmp/dual_pilot/app/user/config/board_pins.h --json
           uv run agent-mcu host-test /tmp/dual_pilot --json
           uv run agent-mcu hil-run /tmp/dual_pilot/mcu_flow.json --dry-run --evidence-dir /tmp/ev_dual --json

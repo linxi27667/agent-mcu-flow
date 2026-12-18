@@ -429,8 +429,8 @@ def test_v03_cli_and_20_mcp_tools(tmp_path: Path, capsys) -> None:
     listed = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
     assert listed is not None
     names = {t["name"] for t in listed["result"]["tools"]}
-    assert len(names) == 20
-    assert {"mcu_pin_audit", "mcu_build_sync", "mcu_keil_build", "mcu_repo_hygiene"} <= names
+    assert len(names) == 22
+    assert {"mcu_pin_audit", "mcu_build_sync", "mcu_keil_build", "mcu_repo_hygiene", "mcu_rtos_audit", "mcu_rtt_audit"} <= names
 
     res = handle_jsonrpc_message({
         "jsonrpc": "2.0",
