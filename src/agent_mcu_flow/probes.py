@@ -10,6 +10,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from agent_mcu_flow.probe_rs import (
+    find_probe_rs,
+    list_probe_rs_probes,
+    parse_probe_rs_list,
+    probe_rs_install_hints,
+)
 from agent_mcu_flow.svd import find_segger_tool
 
 USB_VID_MAP: dict[str, str] = {
@@ -289,30 +295,11 @@ def _detect_stlink_available(serial_ports: list[dict[str, Any]]) -> bool:
 
 
 def _parse_probe_rs_list(output: str) -> list[dict[str, Any]]:
-    probes: list[dict[str, Any]] = []
-    for line in (output or "").splitlines():
-        m = re.match(r"^\s*\[(\d+)\]\s*:\s*(.+?)\s*--\s*([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})(?::([^\s(]+))?(?:\s*\(([^)]+)\))?", line)
-        if m:
-            probes.append({
-                "index": int(m.group(1)),
-                "name": m.group(2).strip(),
-                "vid": m.group(3).upper(),
-                "pid": m.group(4).upper(),
-                "serial": (m.group(5) or "").strip(),
-                "interface": (m.group(6) or "").strip(),
-            })
-    return probes
+    return parse_probe_rs_list(output)
 
 
 def _list_probe_rs_probes() -> list[dict[str, Any]]:
-    exe = shutil.which("probe-rs")
-    if not exe:
-        return []
-    try:
-        proc = subprocess.run([exe, "list"], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    return _parse_probe_rs_list(proc.stdout)
+    return list_probe_rs_probes()
 
 
 def list_probes() -> dict[str, Any]:
@@ -321,9 +308,14 @@ def list_probes() -> dict[str, Any]:
     jlink_probes = list_jlink_probes()
     stlink_available = _detect_stlink_available(serial_ports)
     probe_rs_probes = _list_probe_rs_probes()
-    return {
+    probe_rs_bin = find_probe_rs()
+    payload: dict[str, Any] = {
         "serial_ports": serial_ports,
         "jlink_probes": jlink_probes,
         "stlink_available": stlink_available,
         "probe_rs_probes": probe_rs_probes,
+        "probe_rs_available": probe_rs_bin is not None,
     }
+    if probe_rs_bin is None:
+        payload["probe_rs_install_hints"] = probe_rs_install_hints()
+    return payload

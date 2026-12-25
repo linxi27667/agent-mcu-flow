@@ -17,6 +17,14 @@ from agent_mcu_flow.host_test import run_host_tests
 from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.pin_contract import audit_pin_contract
+from agent_mcu_flow.probe_rs import (
+    SUPPORTED_HW_BACKENDS,
+    ProbeRsBackend,
+    SafetyLockError,
+    convert_probe_rs_rtt_to_jsonl,
+    plan_probe_rs_download,
+    plan_probe_rs_rtt_command,
+)
 from agent_mcu_flow.size_gate import evaluate_size_gate, resolve_memory_budget
 from agent_mcu_flow.svd import (
     JLinkCommanderBackend,
@@ -28,10 +36,18 @@ from agent_mcu_flow.svd import (
 )
 
 SUPPORTED_TARGETS = {"stm32", "esp32", "mspm0"}
+_ALLOWED_FLASH_BACKENDS = set(SUPPORTED_HW_BACKENDS) | {"cube-programmer"}
 
 
-class SafetyLockError(PermissionError):
-    """Raised when a hardware flash operation is requested without confirm_output_safe=True."""
+def resolve_hw_backend_name(hw: dict[str, Any], override: str | None = None) -> str:
+    """Resolve unified hardware backend (`probe-rs | jlink | openocd | pyocd`), preserving legacy `flasher`."""
+    raw = override if override else (hw.get("backend") or hw.get("flasher") or "jlink")
+    name = str(raw).strip().lower()
+    if name not in _ALLOWED_FLASH_BACKENDS:
+        raise ValueError(
+            f"Unsupported hardware backend '{raw}'; expected one of: {', '.join(SUPPORTED_HW_BACKENDS)}"
+        )
+    return name
 
 
 def _utc_now_iso() -> str:
@@ -128,6 +144,31 @@ def _locate_firmware_image(base_dir: Path, build_cfg: dict[str, Any], prefer_elf
     return hits[0] if hits else None
 
 
+def _plan_openocd_flash(device: str, hw: dict[str, Any], image_str: str) -> list[str]:
+    iface_cfg = str(hw.get("openocd_interface") or "interface/cmsis-dap.cfg")
+    target_cfg = str(hw.get("openocd_target") or f"target/{(device or 'stm32f4x').lower()[:7]}x.cfg")
+    cmd = ["openocd"]
+    for cfg_file in hw.get("openocd_cfg") or []:
+        cmd += ["-f", str(cfg_file)]
+    if not hw.get("openocd_cfg"):
+        cmd += ["-f", iface_cfg, "-f", target_cfg]
+    speed = hw.get("speed")
+    if speed is not None:
+        cmd += ["-c", f"adapter speed {int(speed)}"]
+    cmd += ["-c", f"program {{{image_str}}} verify reset exit"]
+    return cmd
+
+
+def _plan_pyocd_flash(device: str, hw: dict[str, Any], image_str: str) -> list[str]:
+    cmd = ["pyocd", "flash", "-t", device]
+    if hw.get("probe_serial") or hw.get("probe"):
+        cmd += ["-u", str(hw.get("probe") or hw.get("probe_serial"))]
+    if hw.get("speed") is not None:
+        cmd += ["-f", f"{int(hw['speed'])}k"]
+    cmd.append(image_str)
+    return cmd
+
+
 def _plan_flash_commands(
     target: str,
     device: str,
@@ -135,25 +176,50 @@ def _plan_flash_commands(
     base_dir: Path,
     build_cfg: dict[str, Any],
     evidence_dir: Path,
+    backend_name: str | None = None,
 ) -> list[list[str]]:
-    if target == "esp32":
+    if target == "esp32" and not backend_name:
         port = str(hw.get("port", "<PORT>"))
         baud = str(hw.get("baud", 460800))
         return [["idf.py", "-p", port, "-b", baud, "flash"]]
 
-    flasher = str(hw.get("flasher", "jlink")).strip().lower()
+    flasher = backend_name or resolve_hw_backend_name(hw)
+    if target == "esp32" and flasher == "jlink" and not hw.get("backend") and not hw.get("flasher"):
+        port = str(hw.get("port", "<PORT>"))
+        baud = str(hw.get("baud", 460800))
+        return [["idf.py", "-p", port, "-b", baud, "flash"]]
+
     image = _locate_firmware_image(base_dir, build_cfg)
     image_str = str(image) if image else str(_resolve_path(base_dir, build_cfg.get("elf") or f"{build_cfg.get('dir', 'build')}/firmware.elf"))
     iface = str(hw.get("interface", "SWD"))
     speed = str(hw.get("speed", 4000))
-    probe = hw.get("probe_serial")
+    probe = hw.get("probe") or hw.get("probe_serial")
 
     if flasher == "probe-rs":
-        cmd = ["probe-rs", "download", "--chip", device]
-        if probe:
-            cmd += ["--probe", str(probe)]
-        cmd.append(image_str)
-        return [cmd]
+        return [
+            plan_probe_rs_download(
+                image_str,
+                device,
+                probe=str(probe) if probe else None,
+                protocol=str(hw.get("protocol") or iface).lower(),
+                speed_khz=int(hw["speed"]) if hw.get("speed") is not None else None,
+                connect_under_reset=bool(hw.get("connect_under_reset", False)),
+                verify=bool(hw.get("verify", True)),
+                preverify=bool(hw.get("preverify", False)),
+                chip_erase=bool(hw.get("chip_erase", False)),
+                restore_unwritten=bool(hw.get("restore_unwritten", False)),
+                binary_format=hw.get("binary_format"),
+                base_address=hw.get("base_address"),
+                start=bool(hw.get("start", True)),
+                allow_erase_all=bool(hw.get("allow_erase_all", False)),
+            )
+        ]
+
+    if flasher == "openocd":
+        return [_plan_openocd_flash(device, hw, image_str)]
+
+    if flasher == "pyocd":
+        return [_plan_pyocd_flash(device, hw, image_str)]
 
     if flasher == "cube-programmer":
         return [["STM32_Programmer_CLI", "-c", f"port={iface}", "-w", image_str, "-v", "-rst"]]
@@ -181,10 +247,28 @@ def _plan_flash_commands(
     return [cmd]
 
 
-def _plan_clock_command(device: str, hw: dict[str, Any]) -> list[str]:
-    cmd = ["agent-mcu", "clock-check", "--backend", "jlink", "--device", device]
-    if hw.get("probe_serial"):
-        cmd += ["--usb-serial", str(hw["probe_serial"])]
+def _append_backend_cli_args(cmd: list[str], hw: dict[str, Any], backend_name: str) -> list[str]:
+    probe_sel = hw.get("probe") or hw.get("probe_serial")
+    if backend_name == "probe-rs":
+        if probe_sel:
+            cmd += ["--probe", str(probe_sel)]
+        if hw.get("protocol"):
+            cmd += ["--protocol", str(hw["protocol"]).lower()]
+        elif hw.get("interface"):
+            cmd += ["--protocol", str(hw["interface"]).lower()]
+        if hw.get("speed") is not None:
+            cmd += ["--speed", str(int(hw["speed"]))]
+        if hw.get("connect_under_reset"):
+            cmd.append("--connect-under-reset")
+    else:
+        if hw.get("probe_serial"):
+            cmd += ["--usb-serial", str(hw["probe_serial"])]
+    return cmd
+
+
+def _plan_clock_command(device: str, hw: dict[str, Any], backend_name: str = "jlink") -> list[str]:
+    cmd = ["agent-mcu", "clock-check", "--backend", backend_name, "--device", device]
+    _append_backend_cli_args(cmd, hw, backend_name)
     if hw.get("hse_mhz") is not None:
         cmd += ["--hse-mhz", str(hw["hse_mhz"])]
     if hw.get("expect_sysclk_mhz") is not None:
@@ -193,10 +277,9 @@ def _plan_clock_command(device: str, hw: dict[str, Any]) -> list[str]:
     return cmd
 
 
-def _plan_svd_command(device: str, hw: dict[str, Any], base_dir: Path) -> list[str]:
-    cmd = ["agent-mcu", "svd-read", "--backend", "jlink", "--device", device]
-    if hw.get("probe_serial"):
-        cmd += ["--usb-serial", str(hw["probe_serial"])]
+def _plan_svd_command(device: str, hw: dict[str, Any], base_dir: Path, backend_name: str = "jlink") -> list[str]:
+    cmd = ["agent-mcu", "svd-read", "--backend", backend_name, "--device", device]
+    _append_backend_cli_args(cmd, hw, backend_name)
     if hw.get("svd_path"):
         cmd += ["--svd", str(_resolve_path(base_dir, hw["svd_path"]))]
     cmd.append("--registers")
@@ -207,12 +290,45 @@ def _plan_svd_command(device: str, hw: dict[str, Any], base_dir: Path) -> list[s
     return cmd
 
 
-def _plan_capture_command(target: str, device: str, hw: dict[str, Any], evidence_dir: Path) -> list[str]:
+def _plan_capture_command(
+    target: str,
+    device: str,
+    hw: dict[str, Any],
+    evidence_dir: Path,
+    base_dir: Path,
+    build_cfg: dict[str, Any],
+    backend_name: str = "jlink",
+) -> list[str]:
     log_out = str(evidence_dir / "capture.log")
-    if target == "esp32":
+    if target == "esp32" and backend_name not in {"probe-rs", "openocd", "pyocd"}:
         port = str(hw.get("port", "<PORT>"))
         baud = str(hw.get("baud", 115200))
         return ["idf.py", "-p", port, "-b", baud, "monitor"]
+    if backend_name == "probe-rs":
+        elf_path = _locate_firmware_image(base_dir, build_cfg, prefer_elf=True)
+        rtt_ch = hw.get("rtt_channel", 0)
+        up_channels = [int(c) for c in hw["rtt_up_channels"]] if hw.get("rtt_up_channels") else ([int(rtt_ch)] if rtt_ch is not None else None)
+        return plan_probe_rs_rtt_command(
+            mode="attach",
+            chip=device or None,
+            elf_path=elf_path,
+            probe=str(hw.get("probe") or hw.get("probe_serial")) if (hw.get("probe") or hw.get("probe_serial")) else None,
+            protocol=str(hw.get("protocol") or hw.get("interface", "swd")).lower(),
+            speed_khz=int(hw["speed"]) if hw.get("speed") is not None else None,
+            connect_under_reset=bool(hw.get("connect_under_reset", False)),
+            scan_region=str(hw.get("scan_region", "ram")),
+            rtt_up_channels=up_channels,
+            rtt_channel_mode=str(hw.get("rtt_channel_mode", "no-block-skip")),
+        )
+    if backend_name == "openocd":
+        iface_cfg = str(hw.get("openocd_interface") or "interface/cmsis-dap.cfg")
+        target_cfg = str(hw.get("openocd_target") or f"target/{(device or 'stm32f4x').lower()[:7]}x.cfg")
+        return ["openocd", "-f", iface_cfg, "-f", target_cfg, "-c", "init; rtt setup 0x20000000 0x20000 \"SEGGER RTT\"; rtt start"]
+    if backend_name == "pyocd":
+        cmd = ["pyocd", "rtt", "-t", device]
+        if hw.get("probe") or hw.get("probe_serial"):
+            cmd += ["-u", str(hw.get("probe") or hw.get("probe_serial"))]
+        return cmd
     rtt_bin = find_segger_tool("JLinkRTTLogger.exe") or find_segger_tool("JLinkRTTLogger") or "JLinkRTTLogger"
     cmd = [
         rtt_bin,
@@ -262,6 +378,7 @@ def _render_report_markdown(manifest: dict[str, Any]) -> str:
         "|---|---|",
         f"| Project | `{manifest['project']}` |",
         f"| Target / Device | `{manifest['target']}` / `{manifest['device']}` |",
+        f"| Backend | `{manifest.get('backend', 'jlink')}` |",
         f"| Mode | `dry_run={mode['dry_run']}`, `skip_hardware={mode['skip_hardware']}`, `confirm_output_safe={mode['confirm_output_safe']}` |",
         f"| Overall Status | **{manifest['status'].upper()}** (`passed={manifest['passed']}`) |",
         f"| Software Gates | {'PASSED' if manifest['software_gates_passed'] else 'FAILED'} |",
@@ -320,6 +437,7 @@ def _finalize_and_write_bundle(
     t_start: float,
     stages: list[dict[str, Any]],
     artifacts: list[str],
+    backend: str = "jlink",
     safety_blocked: bool = False,
     top_error: str | None = None,
 ) -> dict[str, Any]:
@@ -364,6 +482,7 @@ def _finalize_and_write_bundle(
         "project": project,
         "target": target,
         "device": device,
+        "backend": backend,
         "config_path": str(cfg_path),
         "project_root": str(base_dir),
         "evidence_dir": str(ev_dir),
@@ -405,6 +524,7 @@ def run_hil_flow(
     dry_run: bool = False,
     skip_hardware: bool = False,
     evidence_dir: str | Path | None = None,
+    backend: str | None = None,
 ) -> dict[str, Any]:
     """Execute a declarative mcu_flow.json HIL workflow and emit manifest.json + report.md."""
     cfg_path = Path(config_path).resolve()
@@ -429,6 +549,7 @@ def run_hil_flow(
     build_cfg: dict[str, Any] = dict(cfg.get("build") or {})
     gates: dict[str, Any] = dict(cfg.get("gates") or {})
     hw: dict[str, Any] = dict(cfg.get("hardware") or {})
+    backend_name = resolve_hw_backend_name(hw, override=backend)
     ext_capture_raw = cfg.get("external_capture_cmd")
     ext_capture_cmd: list[str] = (
         _format_cmd_template(list(ext_capture_raw), evidence_dir=ev_dir, project_root=base_dir, device=device)
@@ -445,7 +566,9 @@ def run_hil_flow(
 
     # Enforce hardware safety lock up-front when real flashing is requested
     if flash_requested and not dry_run and not skip_hardware and not confirm_output_safe:
-        flash_cmds = _plan_flash_commands(target, device, hw, base_dir, build_cfg, ev_dir)
+        flash_cmds = _plan_flash_commands(
+            target, device, hw, base_dir, build_cfg, ev_dir, backend_name=backend_name
+        )
         msg = (
             "Safety lock engaged: flashing target hardware requires confirm_output_safe=True "
             "after confirming motors, relays, and power outputs are safe (or pass dry_run=True / skip_hardware=True)."
@@ -477,6 +600,7 @@ def run_hil_flow(
             t_start=t_start,
             stages=stages,
             artifacts=artifacts,
+            backend=backend_name,
             safety_blocked=True,
             top_error=msg,
         )
@@ -910,14 +1034,16 @@ def run_hil_flow(
 
     # 3a. Flash
     if flash_requested:
-        flash_cmds = _plan_flash_commands(target, device, hw, base_dir, build_cfg, ev_dir)
+        flash_cmds = _plan_flash_commands(
+            target, device, hw, base_dir, build_cfg, ev_dir, backend_name=backend_name
+        )
         if skip_reason is not None:
             note = "" if confirm_output_safe else "requires confirm_output_safe=True for real execution"
             _add_skipped_hw("flash", flash_cmds, note=note)
         else:
             st_t0 = time.perf_counter()
             try:
-                if target in {"stm32", "mspm0"} and str(hw.get("flasher", "jlink")).lower() == "jlink":
+                if target in {"stm32", "mspm0"} and backend_name == "jlink":
                     image = _locate_firmware_image(base_dir, build_cfg)
                     if image is None:
                         raise FileNotFoundError("Firmware image not found for flashing")
@@ -957,6 +1083,19 @@ def run_hil_flow(
     def _make_hw_backend():
         if hw.get("mock_json"):
             return MockBackend(_resolve_path(base_dir, hw["mock_json"]))
+        if backend_name == "probe-rs":
+            return ProbeRsBackend(
+                device=device,
+                probe=str(hw.get("probe") or hw.get("probe_serial")) if (hw.get("probe") or hw.get("probe_serial")) else None,
+                protocol=str(hw.get("protocol") or hw.get("interface", "swd")).lower(),
+                speed_khz=int(hw["speed"]) if hw.get("speed") is not None else None,
+                connect_under_reset=bool(hw.get("connect_under_reset", False)),
+            )
+        if backend_name in {"openocd", "pyocd"}:
+            raise NotImplementedError(
+                f"Register/memory read backend '{backend_name}' is not wired for live reads yet; "
+                "use backend='probe-rs' or 'jlink' (or provide hardware.mock_json for offline verification)."
+            )
         return JLinkCommanderBackend(
             device=device,
             interface=str(hw.get("interface", "SWD")),
@@ -969,7 +1108,7 @@ def run_hil_flow(
         hw.get("expect_sysclk_mhz") is not None or hw.get("hse_mhz") is not None or hw.get("clock_check") is True
     )
     if need_clock_check:
-        clk_cmd = _plan_clock_command(device, hw)
+        clk_cmd = _plan_clock_command(device, hw, backend_name=backend_name)
         if skip_reason is not None:
             _add_skipped_hw("clock_check", [clk_cmd])
         else:
@@ -1017,7 +1156,7 @@ def run_hil_flow(
     # 3c. SVD register readback & assertions
     reg_targets = list(hw.get("register_targets") or [])
     if reg_targets:
-        svd_cmd = _plan_svd_command(device, hw, base_dir)
+        svd_cmd = _plan_svd_command(device, hw, base_dir, backend_name=backend_name)
         if skip_reason is not None:
             _add_skipped_hw("svd_read", [svd_cmd])
         else:
@@ -1071,7 +1210,9 @@ def run_hil_flow(
         or bool(hw.get("forbidden_log_patterns"))
     )
     if need_capture:
-        cap_cmd = _plan_capture_command(target, device, hw, ev_dir)
+        cap_cmd = _plan_capture_command(
+            target, device, hw, ev_dir, base_dir, build_cfg, backend_name=backend_name
+        )
         if skip_reason is not None:
             _add_skipped_hw("capture_log", [cap_cmd])
         else:
@@ -1098,6 +1239,17 @@ def run_hil_flow(
                     captured_text = log_file.read_text(encoding="utf-8", errors="replace")
 
                 analysis = analyze_log(captured_text)
+                rtt_audit_rep: dict[str, Any] | None = None
+                if backend_name == "probe-rs":
+                    converted = convert_probe_rs_rtt_to_jsonl(
+                        captured_text,
+                        out_jsonl_path=ev_dir / "capture.jsonl",
+                        default_channel=int(hw.get("rtt_channel", 0)),
+                        run_audit=True,
+                    )
+                    rtt_audit_rep = converted["audit"]
+                    if converted["jsonl_path"]:
+                        artifacts.append(converted["jsonl_path"])
                 esp_fault = decode_esp32_fault(captured_text, chip=device or "esp32s3") if target == "esp32" else None
                 failures: list[str] = []
                 for pat in hw.get("required_log_patterns", []):
@@ -1108,12 +1260,22 @@ def run_hil_flow(
                         failures.append(f"forbidden pattern matched: {pat}")
 
                 art_log = str(log_file)
+                cap_artifacts = [art_log]
+                if rtt_audit_rep is not None and converted["jsonl_path"]:
+                    cap_artifacts.append(converted["jsonl_path"])
                 art_ana = _write_json(
                     ev_dir / "log_analysis.json",
-                    {"analysis": analysis, "esp32_fault": esp_fault, "pattern_failures": failures},
+                    {
+                        "analysis": analysis,
+                        "rtt_audit": rtt_audit_rep,
+                        "esp32_fault": esp_fault,
+                        "pattern_failures": failures,
+                    },
                 )
-                artifacts.extend([art_log, art_ana])
-                ok = not failures and analysis["primary_issue"] not in {"crash", "watchdog", "memory"}
+                cap_artifacts.append(art_ana)
+                artifacts.extend(cap_artifacts)
+                rtt_ok = True if rtt_audit_rep is None else bool(rtt_audit_rep["passed"])
+                ok = not failures and rtt_ok and analysis["primary_issue"] not in {"crash", "watchdog", "memory"}
                 stages.append(
                     {
                         "name": "capture_log",
@@ -1122,8 +1284,12 @@ def run_hil_flow(
                         "elapsed_ms": round((time.perf_counter() - st_t0) * 1000.0, 2),
                         "summary": f"lines={analysis['line_count']}, primary_issue={analysis['primary_issue']}, pattern_failures={len(failures)}",
                         "planned_commands": [cap_cmd],
-                        "artifacts": [art_log, art_ana],
-                        "details": {"primary_issue": analysis["primary_issue"], "pattern_failures": failures},
+                        "artifacts": cap_artifacts,
+                        "details": {
+                            "primary_issue": analysis["primary_issue"],
+                            "pattern_failures": failures,
+                            "rtt_audit_passed": rtt_audit_rep["passed"] if rtt_audit_rep is not None else None,
+                        },
                         "error": None if ok else ("; ".join(failures) or f"Log issue detected: {analysis['primary_issue']}"),
                     }
                 )
@@ -1201,4 +1367,5 @@ def run_hil_flow(
         t_start=t_start,
         stages=stages,
         artifacts=artifacts,
+        backend=backend_name,
     )

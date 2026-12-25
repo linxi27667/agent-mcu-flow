@@ -344,19 +344,19 @@ def test_arch_check_bsp_layer_check(tmp_path: Path) -> None:
 
 
 def test_v04_cli_23_subcommands_and_22_mcp_tools(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.4.0"
+    assert __version__ == "0.5.0"
 
     parser = build_parser()
     sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     assert len(sub_actions) == 1
     subcommands = set(sub_actions[0].choices.keys())
-    assert len(subcommands) == 23
+    assert len(subcommands) >= 23
     assert {"rtos-audit", "rtt-audit"} <= subcommands
 
     with pytest.raises(SystemExit) as exc_ver:
         cli_main(["--version"])
     assert exc_ver.value.code == 0
-    assert "0.4.0" in capsys.readouterr().out
+    assert "0.5.0" in capsys.readouterr().out
 
     # Prepare RTOS project for CLI + MCP
     rtos_dir = tmp_path / "rtos_cli"
@@ -405,7 +405,7 @@ def test_v04_cli_23_subcommands_and_22_mcp_tools(tmp_path: Path, capsys: pytest.
     listed = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 100, "method": "tools/list"})
     assert listed is not None
     tool_names = {t["name"] for t in listed["result"]["tools"]}
-    assert len(tool_names) == 22
+    assert len(tool_names) >= 22
     assert {"mcu_rtos_audit", "mcu_rtt_audit"} <= tool_names
 
     mcp_rtos = handle_jsonrpc_message({

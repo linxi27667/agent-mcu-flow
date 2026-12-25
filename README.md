@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 23 subcommands) + **22-tool** stdio MCP server (`agent-mcu mcp`), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` + FreeRTOS C/header static auditor (`ioc-audit`, `rtos-audit`), raw + `Pyqt_Rtt_Viewer v2.0` JSONL RTT bridge (`rtt-audit`), ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
+**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 27 subcommands) + **26-tool** stdio MCP server (`agent-mcu mcp`), native `probe-rs` backend (`probe-rs | jlink | openocd | pyocd` switching), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` + FreeRTOS C/header static auditor (`ioc-audit`, `rtos-audit`), raw + `Pyqt_Rtt_Viewer v2.0` JSONL RTT bridge (`rtt-audit`), ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
 
 Part of the `agent-*` cross-surface & hardware-to-firmware automation suite:
 - [`agent-eda-flow`](https://github.com/linxi27667/agent-eda-flow) — EasyEDA Pro schematic, EMC circuit blocks & 4-layer PCB / MCU handoff automation
@@ -22,7 +22,7 @@ Instead of fragmenting MCU support across diverging Git branches, `agent-mcu-flo
 
 ```text
 agent-mcu-flow/
-├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI, 22-tool MCP, Pin Contract, Dual-Build Sync, Hygiene, RTOS/RTT Audit, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
+├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI, 26-tool MCP, native probe-rs backend, Pin Contract, Dual-Build Sync, Hygiene, RTOS/RTT Audit, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
 ├── targets/                     # Pluggable MCU packs (add a new chip = add 1 folder, zero merge conflicts)
 │   ├── stm32/                   # 5 Golden CubeMX .ioc clock bases (F1/F4/G4/H7) + UM1718 CLI + J-Link/SVD
 │   ├── esp32/                   # ESP32/S2/S3/C3/C6/P4 anti-bricking pinmap audit + Guru Meditation decoder + ESP-IDF scripts
@@ -32,12 +32,13 @@ agent-mcu-flow/
 │   ├── stm32f407-dual-track/    # Track A (CubeMX+CMake) + Track B (RM0090 bare-metal registers) + Safety FSM + Host C tests
 │   └── esp32s3-idf-pilot/       # ESP32-S3 pilot sharing the exact same pure-C Safety FSM + pinmap audit + Host C tests
 ├── docs/REAL_HARDWARE_BRINGUP_CHECKLIST.md
+├── docs/VIRTUAL_HIL_INTERFACE.md
 └── skills/agent-mcu-flow/SKILL.md
 ```
 
 ---
 
-## Core Capabilities (`v0.4.0`)
+## Core Capabilities (`v0.5.0`)
 
 1. **Bidirectional EDA-to-MCU Pin Contract & Industrial CubeMX Audits**:
    - `agent-mcu pin-audit <hardware_spec.json|.enet> <firmware_dir>`: Detects post-revision pin drift (`PIN_DRIFT`), duplicate pin bindings (`PIN_DUP`), signal conflicts (`PIN_SIGNAL_CONFLICT`), and reserved-pin misuse (`PIN_RESERVED`) across `board_pins.h`, `board_config.h`, CubeMX `main.h`, and `.ioc`, and emits canonical `board_pins.h` with SHA-256 provenance.
@@ -55,6 +56,13 @@ agent-mcu-flow/
 4. **Hardware Truth, RTT Telemetry Bridge & Declarative Closed-Loop HIL Runner**:
    - `agent-mcu rtt-audit <rtt.log|rtt.jsonl>`: Parses both raw SEGGER RTT logs and `Pyqt_Rtt_Viewer v2.0` (`rtt-viewer-cli decode-log --jsonl`) JSONL captures for per-channel stats, `E/W/I/D` level histograms, repeated boot banners / `IWDG`/`WWDG` reset loops, and `HardFault`/`BusFault`/`MemManage`/`UsageFault`/`assert_failed`/`Guru Meditation`/`Backtrace` panic signatures with actionable next steps.
    - `agent-mcu probe-list` / `svd-query` / `svd-read --expect` / `clock-check` / `fault-decode` (Cortex-M0+/M3/M4/M7/M33) / `esp-pin-audit` / `esp-fault-decode` / `log-analyze` / `hil-run mcu_flow.json --confirm-output-safe`.
+5. **Native `probe-rs` Backend & Unified Multi-Probe Switching (`v0.5.0`)**:
+   - Aligned with the real `probe-rs` v0.32.0 CLI contract (`mi meta`, `mi info`, `mi chip-info`, `info --verbose`, `list`, `download`, `attach`/`run`, `read b32`, `reset`).
+   - `agent-mcu probe-rs-info` (live auto-detection or offline `--chip` registry lookup), `agent-mcu probe-rs-flash` (safety-locked `download --verify`, requires `--confirm-output-safe` or `--dry-run`, rejects raw `.bin` without `--base-address`), `agent-mcu probe-rs-reset`, and `agent-mcu probe-rs-rtt` (`attach`/`run` live capture or offline `--input-log` conversion to `Pyqt_Rtt_Viewer v2.0` JSONL fed straight into `rtt-audit`).
+   - `svd-read --backend probe-rs` and `clock-check --backend probe-rs` coalesce contiguous 32-bit addresses via `probe-rs read b32 --format hex-table`. (`fault-decode` core-register dumps remain explicit: `probe-rs` CLI does not expose a single-shot register dump, so use `--backend jlink` / `gdb`.)
+   - `hil-run mcu_flow.json --backend probe-rs|jlink|openocd|pyocd` (or `hardware.backend` in `mcu_flow.json`, preserving legacy `hardware.flasher` compatibility).
+   - Graceful install guidance when `probe-rs` is absent: `cargo install probe-rs-tools --locked` or see <https://probe.rs/docs/getting-started/installation/>.
+   - Pluggable boardless simulation contract documented in [`docs/VIRTUAL_HIL_INTERFACE.md`](docs/VIRTUAL_HIL_INTERFACE.md).
 
 ---
 
@@ -87,13 +95,19 @@ uv run agent-mcu size-gate --elf <firmware.elf> --map <firmware.map> --build-dir
 uv run agent-mcu rtos-audit ./my_dual_fw/app --strict --json
 uv run agent-mcu rtt-audit ./rtt_capture.jsonl --json
 
-# 7. Start 22-tool zero-dependency stdio MCP server
+# 7. Native probe-rs workflows & unified HIL backend switching
+uv run agent-mcu probe-rs-info --chip STM32F407ZETx --json
+uv run agent-mcu probe-rs-flash ./firmware.elf --chip STM32F407ZETx --dry-run --json
+uv run agent-mcu probe-rs-rtt --input-log ./probe_rs_raw.log --out-jsonl ./rtt.jsonl --json
+uv run agent-mcu hil-run ./my_dual_fw/mcu_flow.json --backend probe-rs --dry-run --json
+
+# 8. Start 26-tool zero-dependency stdio MCP server
 uv run agent-mcu mcp
 ```
 
-## MCP Server Tools (`agent-mcu mcp`, 22 Tools)
+## MCP Server Tools (`agent-mcu mcp`, 26 Tools)
 
-`mcu_detect_env` · `mcu_probe_list` · `mcu_svd_query` · `mcu_svd_read` · `mcu_clock_check` · `mcu_fault_decode` · `mcu_ioc_audit` · `mcu_cubemx_apply` · `mcu_esp_pin_audit` · `mcu_esp_fault_decode` · `mcu_arch_check` · `mcu_size_gate` · `mcu_host_test` · `mcu_log_analyze` · `mcu_hil_run` · `mcu_scaffold` · `mcu_pin_audit` · `mcu_build_sync` · `mcu_keil_build` · `mcu_repo_hygiene` · `mcu_rtos_audit` · `mcu_rtt_audit`
+`mcu_detect_env` · `mcu_probe_list` · `mcu_svd_query` · `mcu_svd_read` · `mcu_clock_check` · `mcu_fault_decode` · `mcu_ioc_audit` · `mcu_cubemx_apply` · `mcu_esp_pin_audit` · `mcu_esp_fault_decode` · `mcu_arch_check` · `mcu_size_gate` · `mcu_host_test` · `mcu_log_analyze` · `mcu_hil_run` · `mcu_scaffold` · `mcu_pin_audit` · `mcu_build_sync` · `mcu_keil_build` · `mcu_repo_hygiene` · `mcu_rtos_audit` · `mcu_rtt_audit` · `mcu_probe_rs_info` · `mcu_probe_rs_flash` · `mcu_probe_rs_rtt` · `mcu_probe_rs_reset`
 
 ## Real Hardware Bring-Up Checklist
 

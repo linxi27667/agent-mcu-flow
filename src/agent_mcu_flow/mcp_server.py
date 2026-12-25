@@ -1,4 +1,4 @@
-"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.4 tools."""
+"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.5 tools."""
 from __future__ import annotations
 
 import json
@@ -17,6 +17,20 @@ from agent_mcu_flow.host_test import run_host_tests
 from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
+from agent_mcu_flow.probe_rs import (
+    SUPPORTED_BINARY_FORMATS,
+    SUPPORTED_HW_BACKENDS,
+    SUPPORTED_PROTOCOLS,
+    SUPPORTED_RESET_METHODS,
+    SUPPORTED_RTT_CHANNEL_MODES,
+    ProbeRsBackend,
+    capture_probe_rs_rtt,
+    convert_probe_rs_rtt_to_jsonl,
+    probe_rs_chip_info,
+    probe_rs_download,
+    probe_rs_info,
+    probe_rs_reset,
+)
 from agent_mcu_flow.probes import list_probes
 from agent_mcu_flow.rtos_audit import audit_rtos
 from agent_mcu_flow.rtt_bridge import audit_rtt_file, audit_rtt_log
@@ -59,13 +73,17 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mcu_svd_read",
-        "description": "Read peripheral registers from target hardware (J-Link/GDB) or mock snapshot, decode SVD bitfields, and evaluate assertions.",
+        "description": "Read peripheral registers from target hardware (J-Link/GDB/probe-rs) or mock snapshot, decode SVD bitfields, and evaluate assertions.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "backend": {"type": "string", "enum": ["jlink", "gdb", "mock"], "default": "jlink"},
+                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "mock"], "default": "jlink"},
                 "device": {"type": "string"},
                 "usb_serial": {"type": "string"},
+                "probe": {"type": "string"},
+                "protocol": {"type": "string", "enum": list(SUPPORTED_PROTOCOLS)},
+                "speed": {"type": "integer"},
+                "connect_under_reset": {"type": "boolean", "default": False},
                 "svd": {"type": "string"},
                 "mock_json": {"type": "string"},
                 "registers": {"type": "array", "items": {"type": "string"}},
@@ -81,10 +99,14 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "backend": {"type": "string", "enum": ["jlink", "gdb", "mock"], "default": "jlink"},
+                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "mock"], "default": "jlink"},
                 "family": {"type": "string"},
                 "device": {"type": "string"},
                 "usb_serial": {"type": "string"},
+                "probe": {"type": "string"},
+                "protocol": {"type": "string", "enum": list(SUPPORTED_PROTOCOLS)},
+                "speed": {"type": "integer"},
+                "connect_under_reset": {"type": "boolean", "default": False},
                 "mock_json": {"type": "string"},
                 "hse_mhz": {"type": "number", "default": 8.0},
                 "expect_sysclk_mhz": {"type": "number"},
@@ -98,9 +120,13 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "backend": {"type": "string", "enum": ["jlink", "gdb", "mock"], "default": "jlink"},
+                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "mock"], "default": "jlink"},
                 "device": {"type": "string"},
                 "usb_serial": {"type": "string"},
+                "probe": {"type": "string"},
+                "protocol": {"type": "string", "enum": list(SUPPORTED_PROTOCOLS)},
+                "speed": {"type": "integer"},
+                "connect_under_reset": {"type": "boolean", "default": False},
                 "mock_json": {"type": "string"},
                 "core": {"type": "string"},
                 "elf": {"type": "string"},
@@ -220,6 +246,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "config_path": {"type": "string"},
+                "backend": {"type": "string", "enum": list(SUPPORTED_HW_BACKENDS)},
                 "confirm_output_safe": {"type": "boolean", "default": False},
                 "dry_run": {"type": "boolean", "default": False},
                 "skip_hardware": {"type": "boolean", "default": False},
@@ -326,6 +353,93 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "mcu_probe_rs_info",
+        "description": "Identify a connected target chip via `probe-rs mi info` / `info [--verbose]` or inspect built-in probe-rs chip metadata offline (`chip`).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "chip": {"type": "string"},
+                "probe": {"type": "string"},
+                "protocol": {"type": "string", "enum": list(SUPPORTED_PROTOCOLS)},
+                "speed_khz": {"type": "integer"},
+                "connect_under_reset": {"type": "boolean", "default": False},
+                "verbose": {"type": "boolean", "default": False},
+                "include_chip_details": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "mcu_probe_rs_flash",
+        "description": "Flash firmware via `probe-rs download` with safety-lock enforcement (requires confirm_output_safe=True or dry_run=True).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "image_path": {"type": "string"},
+                "chip": {"type": "string"},
+                "probe": {"type": "string"},
+                "protocol": {"type": "string", "enum": list(SUPPORTED_PROTOCOLS)},
+                "speed_khz": {"type": "integer"},
+                "connect_under_reset": {"type": "boolean", "default": False},
+                "binary_format": {"type": "string", "enum": list(SUPPORTED_BINARY_FORMATS)},
+                "base_address": {"type": "string"},
+                "verify": {"type": "boolean", "default": True},
+                "preverify": {"type": "boolean", "default": False},
+                "chip_erase": {"type": "boolean", "default": False},
+                "restore_unwritten": {"type": "boolean", "default": False},
+                "start": {"type": "boolean", "default": False},
+                "allow_erase_all": {"type": "boolean", "default": False},
+                "confirm_output_safe": {"type": "boolean", "default": False},
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            "required": ["image_path", "chip"],
+        },
+    },
+    {
+        "name": "mcu_probe_rs_rtt",
+        "description": "Capture RTT via `probe-rs attach`/`run` (or convert offline raw RTT text/file) into Pyqt_Rtt_Viewer v2.0 JSONL and optionally run rtt-audit.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["attach", "run"], "default": "attach"},
+                "chip": {"type": "string"},
+                "elf_path": {"type": "string"},
+                "probe": {"type": "string"},
+                "protocol": {"type": "string", "enum": list(SUPPORTED_PROTOCOLS)},
+                "speed_khz": {"type": "integer"},
+                "connect_under_reset": {"type": "boolean", "default": False},
+                "scan_region": {"type": "string", "default": "ram"},
+                "rtt_up_channels": {"type": "array", "items": {"type": "integer"}},
+                "rtt_down_channel": {"type": "integer", "default": 0},
+                "rtt_channel_mode": {"type": "string", "enum": list(SUPPORTED_RTT_CHANNEL_MODES), "default": "no-block-skip"},
+                "duration_s": {"type": "number", "default": 5.0},
+                "raw_text": {"type": "string"},
+                "input_log_path": {"type": "string"},
+                "out_raw_path": {"type": "string"},
+                "out_jsonl_path": {"type": "string"},
+                "run_audit": {"type": "boolean", "default": True},
+                "confirm_output_safe": {"type": "boolean", "default": False},
+                "dry_run": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "mcu_probe_rs_reset",
+        "description": "Reset target via `probe-rs reset` (pin or core method; supports dry_run).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "chip": {"type": "string"},
+                "probe": {"type": "string"},
+                "protocol": {"type": "string", "enum": list(SUPPORTED_PROTOCOLS)},
+                "speed_khz": {"type": "integer"},
+                "connect_under_reset": {"type": "boolean", "default": False},
+                "method": {"type": "string", "enum": list(SUPPORTED_RESET_METHODS)},
+                "core": {"type": "integer", "default": 0},
+                "dry_run": {"type": "boolean", "default": False},
+            },
+        },
+    },
 ]
 
 
@@ -333,6 +447,14 @@ def _make_backend(args: dict[str, Any]):
     mode = args.get("backend", "jlink")
     if mode == "mock":
         return MockBackend(args["mock_json"])
+    if mode == "probe-rs":
+        return ProbeRsBackend(
+            device=args["device"],
+            probe=args.get("probe") or args.get("usb_serial"),
+            protocol=args.get("protocol", "swd"),
+            speed_khz=args.get("speed"),
+            connect_under_reset=bool(args.get("connect_under_reset", False)),
+        )
     if mode == "gdb":
         return JLinkGdbBackend(device=args["device"], usb_serial=args.get("usb_serial"), elf_path=args.get("elf"))
     return JLinkCommanderBackend(device=args["device"], usb_serial=args.get("usb_serial"))
@@ -445,6 +567,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             dry_run=bool(args.get("dry_run", False)),
             skip_hardware=bool(args.get("skip_hardware", False)),
             evidence_dir=args.get("evidence_dir"),
+            backend=args.get("backend"),
         )
     if name == "mcu_scaffold":
         return scaffold_project(
@@ -502,6 +625,79 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if text is None:
             raise ValueError("Provide log_path or log_text")
         return audit_rtt_log(text, fmt=fmt)
+    if name == "mcu_probe_rs_info":
+        if args.get("chip"):
+            return probe_rs_chip_info(args["chip"])
+        return probe_rs_info(
+            probe=args.get("probe"),
+            protocol=args.get("protocol"),
+            speed_khz=args.get("speed_khz"),
+            connect_under_reset=bool(args.get("connect_under_reset", False)),
+            verbose=bool(args.get("verbose", False)),
+            include_chip_details=bool(args.get("include_chip_details", False)),
+        )
+    if name == "mcu_probe_rs_flash":
+        return probe_rs_download(
+            args["image_path"],
+            args["chip"],
+            confirm_output_safe=bool(args.get("confirm_output_safe", False)),
+            dry_run=bool(args.get("dry_run", False)),
+            probe=args.get("probe"),
+            protocol=args.get("protocol"),
+            speed_khz=args.get("speed_khz"),
+            connect_under_reset=bool(args.get("connect_under_reset", False)),
+            verify=bool(args.get("verify", True)),
+            preverify=bool(args.get("preverify", False)),
+            chip_erase=bool(args.get("chip_erase", False)),
+            restore_unwritten=bool(args.get("restore_unwritten", False)),
+            binary_format=args.get("binary_format"),
+            base_address=args.get("base_address"),
+            start=bool(args.get("start", False)),
+            allow_erase_all=bool(args.get("allow_erase_all", False)),
+        )
+    if name == "mcu_probe_rs_rtt":
+        raw_text = args.get("raw_text")
+        if raw_text is None and args.get("input_log_path"):
+            raw_text = Path(args["input_log_path"]).read_text(encoding="utf-8-sig", errors="replace")
+        if raw_text is not None:
+            up_chs = args.get("rtt_up_channels")
+            default_ch = int(up_chs[0]) if up_chs else 0
+            return convert_probe_rs_rtt_to_jsonl(
+                raw_text,
+                out_jsonl_path=args.get("out_jsonl_path"),
+                default_channel=default_ch,
+                run_audit=bool(args.get("run_audit", True)),
+            )
+        return capture_probe_rs_rtt(
+            mode=str(args.get("mode", "attach")),
+            chip=args.get("chip"),
+            elf_path=args.get("elf_path"),
+            probe=args.get("probe"),
+            protocol=args.get("protocol"),
+            speed_khz=args.get("speed_khz"),
+            connect_under_reset=bool(args.get("connect_under_reset", False)),
+            scan_region=args.get("scan_region", "ram"),
+            rtt_up_channels=args.get("rtt_up_channels"),
+            rtt_down_channel=int(args.get("rtt_down_channel", 0)),
+            rtt_channel_mode=str(args.get("rtt_channel_mode", "no-block-skip")),
+            duration_s=float(args.get("duration_s", 5.0)),
+            out_raw_path=args.get("out_raw_path"),
+            out_jsonl_path=args.get("out_jsonl_path"),
+            confirm_output_safe=bool(args.get("confirm_output_safe", False)),
+            dry_run=bool(args.get("dry_run", False)),
+            run_audit=bool(args.get("run_audit", True)),
+        )
+    if name == "mcu_probe_rs_reset":
+        return probe_rs_reset(
+            chip=args.get("chip"),
+            probe=args.get("probe"),
+            protocol=args.get("protocol"),
+            speed_khz=args.get("speed_khz"),
+            connect_under_reset=bool(args.get("connect_under_reset", False)),
+            method=args.get("method"),
+            core=int(args.get("core", 0)),
+            dry_run=bool(args.get("dry_run", False)),
+        )
     raise ValueError(f"Unknown MCP tool: {name}")
 
 

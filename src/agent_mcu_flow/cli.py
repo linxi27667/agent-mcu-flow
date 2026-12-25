@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.4."""
+"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.5."""
 from __future__ import annotations
 
 import argparse
@@ -19,6 +19,20 @@ from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.mcp_server import serve_stdio
 from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
+from agent_mcu_flow.probe_rs import (
+    SUPPORTED_BINARY_FORMATS,
+    SUPPORTED_HW_BACKENDS,
+    SUPPORTED_PROTOCOLS,
+    SUPPORTED_RESET_METHODS,
+    SUPPORTED_RTT_CHANNEL_MODES,
+    ProbeRsBackend,
+    capture_probe_rs_rtt,
+    convert_probe_rs_rtt_to_jsonl,
+    probe_rs_chip_info,
+    probe_rs_download,
+    probe_rs_info,
+    probe_rs_reset,
+)
 from agent_mcu_flow.probes import list_probes
 from agent_mcu_flow.rtos_audit import audit_rtos
 from agent_mcu_flow.rtt_bridge import audit_rtt_file, audit_rtt_log
@@ -50,6 +64,14 @@ def _hw_backend(args: argparse.Namespace):
         return MockBackend(args.mock_json)
     if not args.device:
         raise ValueError("Hardware backend requires --device")
+    if args.backend == "probe-rs":
+        return ProbeRsBackend(
+            device=args.device,
+            probe=getattr(args, "probe", None) or args.usb_serial,
+            protocol=getattr(args, "protocol", None) or args.interface.lower(),
+            speed_khz=args.speed,
+            connect_under_reset=bool(getattr(args, "connect_under_reset", False)),
+        )
     if args.backend == "gdb":
         return JLinkGdbBackend(
             device=args.device, interface=args.interface, speed=args.speed,
@@ -59,11 +81,14 @@ def _hw_backend(args: argparse.Namespace):
 
 
 def _add_hw_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--backend", choices=["jlink", "gdb", "mock"], default="jlink")
+    p.add_argument("--backend", choices=["jlink", "gdb", "probe-rs", "mock"], default="jlink")
     p.add_argument("--device", help="Target MCU device (e.g. STM32F407ZE)")
     p.add_argument("--interface", choices=["SWD", "JTAG"], default="SWD")
+    p.add_argument("--protocol", choices=list(SUPPORTED_PROTOCOLS), help="Optional probe-rs wire protocol (swd|jtag|cjtag)")
     p.add_argument("--speed", type=int, default=4000)
-    p.add_argument("--usb-serial", help="Explicit J-Link probe serial")
+    p.add_argument("--usb-serial", help="Explicit J-Link probe serial (or probe-rs fallback selector)")
+    p.add_argument("--probe", help="Explicit probe-rs selector (VID:PID[:Serial] or dev://...)")
+    p.add_argument("--connect-under-reset", action="store_true", help="Assert reset while attaching (probe-rs)")
     p.add_argument("--mock-json", help="Offline register snapshot JSON")
     p.add_argument("--json", action="store_true", help="Emit JSON output")
 
@@ -215,11 +240,73 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_hil = sub.add_parser("hil-run", help="Execute declarative mcu_flow.json closed-loop HIL verification")
     p_hil.add_argument("config", type=Path, help="Path to mcu_flow.json")
+    p_hil.add_argument("--backend", choices=list(SUPPORTED_HW_BACKENDS), help="Override hardware backend (probe-rs|jlink|openocd|pyocd)")
     p_hil.add_argument("--confirm-output-safe", action="store_true")
     p_hil.add_argument("--dry-run", action="store_true")
     p_hil.add_argument("--skip-hardware", action="store_true")
     p_hil.add_argument("--evidence-dir", type=Path)
     p_hil.add_argument("--json", action="store_true")
+
+    p_pri = sub.add_parser("probe-rs-info", help="Identify connected chip via probe-rs or query built-in chip registry")
+    p_pri.add_argument("--chip", help="Query built-in probe-rs chip registry offline without attaching")
+    p_pri.add_argument("--probe", help="Explicit probe-rs selector (VID:PID[:Serial] or dev://...)")
+    p_pri.add_argument("--protocol", choices=list(SUPPORTED_PROTOCOLS))
+    p_pri.add_argument("--speed", type=int)
+    p_pri.add_argument("--connect-under-reset", action="store_true")
+    p_pri.add_argument("--verbose", action="store_true")
+    p_pri.add_argument("--include-chip-details", action="store_true")
+    p_pri.add_argument("--json", action="store_true")
+
+    p_prf = sub.add_parser("probe-rs-flash", help="Flash firmware image safely via `probe-rs download`")
+    p_prf.add_argument("image", type=Path, help="Firmware file (.elf/.hex/.bin/.uf2)")
+    p_prf.add_argument("--chip", required=True, help="Target chip name (e.g. STM32F407ZETx)")
+    p_prf.add_argument("--probe", help="Explicit probe-rs selector (VID:PID[:Serial] or dev://...)")
+    p_prf.add_argument("--protocol", choices=list(SUPPORTED_PROTOCOLS))
+    p_prf.add_argument("--speed", type=int)
+    p_prf.add_argument("--connect-under-reset", action="store_true")
+    p_prf.add_argument("--binary-format", choices=list(SUPPORTED_BINARY_FORMATS))
+    p_prf.add_argument("--base-address", help="Flash base address (required for raw .bin)")
+    p_prf.add_argument("--no-verify", action="store_true")
+    p_prf.add_argument("--preverify", action="store_true")
+    p_prf.add_argument("--chip-erase", action="store_true")
+    p_prf.add_argument("--restore-unwritten", action="store_true")
+    p_prf.add_argument("--start", action="store_true", help="Start/reset firmware after download")
+    p_prf.add_argument("--allow-erase-all", action="store_true")
+    p_prf.add_argument("--confirm-output-safe", action="store_true")
+    p_prf.add_argument("--dry-run", action="store_true")
+    p_prf.add_argument("--json", action="store_true")
+
+    p_prr = sub.add_parser("probe-rs-rtt", help="Capture/convert probe-rs RTT logs to Pyqt_Rtt_Viewer v2.0 JSONL and optionally audit")
+    p_prr.add_argument("--mode", choices=["attach", "run"], default="attach")
+    p_prr.add_argument("--chip", help="Target chip name")
+    p_prr.add_argument("--elf", type=Path, help="Optional ELF path for RTT symbol/defmt decoding (required for --mode run)")
+    p_prr.add_argument("--probe", help="Explicit probe-rs selector")
+    p_prr.add_argument("--protocol", choices=list(SUPPORTED_PROTOCOLS))
+    p_prr.add_argument("--speed", type=int)
+    p_prr.add_argument("--connect-under-reset", action="store_true")
+    p_prr.add_argument("--scan-region", default="ram")
+    p_prr.add_argument("--rtt-up-channel", type=int, action="append", default=[])
+    p_prr.add_argument("--rtt-down-channel", type=int, default=0)
+    p_prr.add_argument("--rtt-channel-mode", choices=list(SUPPORTED_RTT_CHANNEL_MODES), default="no-block-skip")
+    p_prr.add_argument("--duration", type=float, default=5.0)
+    p_prr.add_argument("--out-raw", type=Path)
+    p_prr.add_argument("--out-jsonl", type=Path)
+    p_prr.add_argument("--input-log", type=Path, help="Convert an existing raw probe-rs RTT log offline without hardware")
+    p_prr.add_argument("--no-audit", action="store_true")
+    p_prr.add_argument("--confirm-output-safe", action="store_true")
+    p_prr.add_argument("--dry-run", action="store_true")
+    p_prr.add_argument("--json", action="store_true")
+
+    p_prrst = sub.add_parser("probe-rs-reset", help="Reset target via `probe-rs reset`")
+    p_prrst.add_argument("--chip", help="Optional target chip name")
+    p_prrst.add_argument("--probe", help="Explicit probe-rs selector")
+    p_prrst.add_argument("--protocol", choices=list(SUPPORTED_PROTOCOLS))
+    p_prrst.add_argument("--speed", type=int)
+    p_prrst.add_argument("--connect-under-reset", action="store_true")
+    p_prrst.add_argument("--method", choices=list(SUPPORTED_RESET_METHODS))
+    p_prrst.add_argument("--core", type=int, default=0)
+    p_prrst.add_argument("--dry-run", action="store_true")
+    p_prrst.add_argument("--json", action="store_true")
 
     p_sc = sub.add_parser("scaffold", help="Scaffold a standardized multi-MCU firmware project")
     p_sc.add_argument("--track", choices=list(SUPPORTED_TRACKS), required=True)
@@ -413,6 +500,88 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 skip_hardware=args.skip_hardware,
                 evidence_dir=args.evidence_dir,
+                backend=args.backend,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "probe-rs-info":
+            if args.chip:
+                rep = probe_rs_chip_info(args.chip)
+            else:
+                rep = probe_rs_info(
+                    probe=args.probe,
+                    protocol=args.protocol,
+                    speed_khz=args.speed,
+                    connect_under_reset=args.connect_under_reset,
+                    verbose=args.verbose,
+                    include_chip_details=args.include_chip_details,
+                )
+            _emit(rep, True)
+            return 0
+        if args.cmd == "probe-rs-flash":
+            rep = probe_rs_download(
+                args.image,
+                args.chip,
+                confirm_output_safe=args.confirm_output_safe,
+                dry_run=args.dry_run,
+                probe=args.probe,
+                protocol=args.protocol,
+                speed_khz=args.speed,
+                connect_under_reset=args.connect_under_reset,
+                verify=not args.no_verify,
+                preverify=args.preverify,
+                chip_erase=args.chip_erase,
+                restore_unwritten=args.restore_unwritten,
+                binary_format=args.binary_format,
+                base_address=args.base_address,
+                start=args.start,
+                allow_erase_all=args.allow_erase_all,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "probe-rs-rtt":
+            if args.input_log:
+                raw_text = args.input_log.read_text(encoding="utf-8-sig", errors="replace")
+                rep = convert_probe_rs_rtt_to_jsonl(
+                    raw_text,
+                    out_jsonl_path=args.out_jsonl,
+                    default_channel=args.rtt_up_channel[0] if args.rtt_up_channel else 0,
+                    run_audit=not args.no_audit,
+                )
+                _emit(rep, True)
+                audit_ok = True if args.no_audit else bool(rep["audit"]["passed"])
+                return 0 if audit_ok else 2
+            rep = capture_probe_rs_rtt(
+                mode=args.mode,
+                chip=args.chip,
+                elf_path=args.elf,
+                probe=args.probe,
+                protocol=args.protocol,
+                speed_khz=args.speed,
+                connect_under_reset=args.connect_under_reset,
+                scan_region=args.scan_region,
+                rtt_up_channels=args.rtt_up_channel or None,
+                rtt_down_channel=args.rtt_down_channel,
+                rtt_channel_mode=args.rtt_channel_mode,
+                duration_s=args.duration,
+                out_raw_path=args.out_raw,
+                out_jsonl_path=args.out_jsonl,
+                confirm_output_safe=args.confirm_output_safe,
+                dry_run=args.dry_run,
+                run_audit=not args.no_audit,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "probe-rs-reset":
+            rep = probe_rs_reset(
+                chip=args.chip,
+                probe=args.probe,
+                protocol=args.protocol,
+                speed_khz=args.speed,
+                connect_under_reset=args.connect_under_reset,
+                method=args.method,
+                core=args.core,
+                dry_run=args.dry_run,
             )
             _emit(rep, True)
             return 0 if rep["passed"] else 2

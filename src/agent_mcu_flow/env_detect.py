@@ -7,6 +7,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from agent_mcu_flow.probe_rs import find_probe_rs, probe_rs_install_hints
+
 
 def _find_first(candidates: list[Path | str | None]) -> str | None:
     for item in candidates:
@@ -162,7 +164,7 @@ def detect_environment(project_path: str | Path = ".") -> dict[str, Any]:
                 Path.home() / "esp/esp-idf",
             ]
         ),
-        "probe_rs": shutil.which("probe-rs"),
+        "probe_rs": find_probe_rs(),
         "openocd": shutil.which("openocd"),
         "cppcheck": shutil.which("cppcheck"),
     }
@@ -198,7 +200,7 @@ def detect_environment(project_path: str | Path = ".") -> dict[str, Any]:
     if clt and (clt / "STMicroelectronics_CMSIS_SVD").is_dir():
         svd_files.append(str(clt / "STMicroelectronics_CMSIS_SVD"))
 
-    return {
+    result: dict[str, Any] = {
         "host": platform.node(),
         "os": platform.system(),
         "project_path": str(root),
@@ -212,3 +214,6 @@ def detect_environment(project_path: str | Path = ".") -> dict[str, Any]:
             "svd_hints": sorted(set(svd_files)),
         },
     }
+    if not tools["probe_rs"]:
+        result["probe_rs_install_hints"] = probe_rs_install_hints()
+    return result
