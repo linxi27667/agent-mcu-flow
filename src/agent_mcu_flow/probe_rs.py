@@ -80,22 +80,41 @@ class ProbeRsNotFoundError(FileNotFoundError):
 
     def __init__(self, message: str | None = None):
         hints = probe_rs_install_hints()
-        detail = message or "probe-rs CLI not found in PATH or ~/.cargo/bin"
+        detail = message or f"probe-rs CLI not found (checked: {', '.join(hints['checked_locations'])})"
         super().__init__(
-            f"{detail}. Install with `{hints['cargo_install']}` "
-            f"or see {hints['docs_url']}."
+            f"{detail}. Recommended install: `{hints['recommended_cmd']}` "
+            f"(or `{hints['cargo_install']}`). "
+            f"Verify with `{hints['verify_cmd']}`. "
+            f"Docs: {hints['docs_url']} | Boardless CI: {hints['boardless_fallback']}."
         )
         self.hints = hints
 
 
 def probe_rs_install_hints() -> dict[str, Any]:
-    """Return structured cross-platform installation and permission setup hints for probe-rs."""
+    """Return structured cross-platform installation, diagnostics, and boardless fallback hints for probe-rs."""
+    cargo_install = "cargo install probe-rs-tools --locked"
+    win_ps = "irm https://github.com/probe-rs/probe-rs/releases/latest/download/probe-rs-tools-installer.ps1 | iex"
+    unix_sh = "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/probe-rs/probe-rs/releases/latest/download/probe-rs-tools-installer.sh | sh"
+    if os.name == "nt":
+        recommended = win_ps
+    else:
+        recommended = unix_sh
+    checked = ["PATH"]
+    if os.environ.get("CARGO_HOME"):
+        checked.append("$CARGO_HOME/bin")
+    checked.append("~/.cargo/bin")
     return {
         "tool": "probe-rs",
-        "cargo_install": "cargo install probe-rs-tools --locked",
-        "windows_powershell": "irm https://github.com/probe-rs/probe-rs/releases/latest/download/probe-rs-tools-installer.ps1 | iex",
-        "unix_shell": "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/probe-rs/probe-rs/releases/latest/download/probe-rs-tools-installer.sh | sh",
+        "os": os.name,
+        "recommended_cmd": recommended,
+        "cargo_install": cargo_install,
+        "windows_powershell": win_ps,
+        "unix_shell": unix_sh,
         "homebrew": "brew install probe-rs/probe-rs/probe-rs",
+        "verify_cmd": "probe-rs --version && probe-rs list",
+        "checked_locations": checked,
+        "linux_udev_hint": "Linux users need udev rules to access USB debug probes without sudo; see linux_udev_url.",
+        "boardless_fallback": "agent-mcu hil-run <mcu_flow.json> --backend virtual",
         "docs_url": "https://probe.rs/docs/getting-started/installation/",
         "linux_udev_url": "https://probe.rs/docs/getting-started/probe-setup/",
         "supported_probes": [

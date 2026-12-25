@@ -1,4 +1,4 @@
-"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.5 tools."""
+"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.6 tools."""
 from __future__ import annotations
 
 import json
@@ -19,7 +19,6 @@ from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
 from agent_mcu_flow.probe_rs import (
     SUPPORTED_BINARY_FORMATS,
-    SUPPORTED_HW_BACKENDS,
     SUPPORTED_PROTOCOLS,
     SUPPORTED_RESET_METHODS,
     SUPPORTED_RTT_CHANNEL_MODES,
@@ -45,6 +44,14 @@ from agent_mcu_flow.svd import (
     discover_svd,
     query_svd_payload,
     read_and_assert_registers,
+)
+from agent_mcu_flow.virtual_hil import (
+    SUPPORTED_HIL_BACKENDS,
+    SUPPORTED_VIRTUAL_BACKENDS,
+    VirtualScenarioBackend,
+    probe_velxio,
+    run_velxio_hil_session,
+    run_virtual_hil_scenario,
 )
 
 TOOLS: list[dict[str, Any]] = [
@@ -77,7 +84,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "mock"], "default": "jlink"},
+                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "virtual", "mock"], "default": "jlink"},
                 "device": {"type": "string"},
                 "usb_serial": {"type": "string"},
                 "probe": {"type": "string"},
@@ -86,6 +93,7 @@ TOOLS: list[dict[str, Any]] = [
                 "connect_under_reset": {"type": "boolean", "default": False},
                 "svd": {"type": "string"},
                 "mock_json": {"type": "string"},
+                "scenario_path": {"type": "string"},
                 "registers": {"type": "array", "items": {"type": "string"}},
                 "expectations": {"type": "array", "items": {"type": "string"}},
                 "halt": {"type": "boolean", "default": False},
@@ -99,7 +107,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "mock"], "default": "jlink"},
+                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "virtual", "mock"], "default": "jlink"},
                 "family": {"type": "string"},
                 "device": {"type": "string"},
                 "usb_serial": {"type": "string"},
@@ -108,6 +116,7 @@ TOOLS: list[dict[str, Any]] = [
                 "speed": {"type": "integer"},
                 "connect_under_reset": {"type": "boolean", "default": False},
                 "mock_json": {"type": "string"},
+                "scenario_path": {"type": "string"},
                 "hse_mhz": {"type": "number", "default": 8.0},
                 "expect_sysclk_mhz": {"type": "number"},
             },
@@ -120,7 +129,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "mock"], "default": "jlink"},
+                "backend": {"type": "string", "enum": ["jlink", "gdb", "probe-rs", "virtual", "mock"], "default": "jlink"},
                 "device": {"type": "string"},
                 "usb_serial": {"type": "string"},
                 "probe": {"type": "string"},
@@ -128,6 +137,7 @@ TOOLS: list[dict[str, Any]] = [
                 "speed": {"type": "integer"},
                 "connect_under_reset": {"type": "boolean", "default": False},
                 "mock_json": {"type": "string"},
+                "scenario_path": {"type": "string"},
                 "core": {"type": "string"},
                 "elf": {"type": "string"},
             },
@@ -246,7 +256,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "config_path": {"type": "string"},
-                "backend": {"type": "string", "enum": list(SUPPORTED_HW_BACKENDS)},
+                "backend": {"type": "string", "enum": list(SUPPORTED_HIL_BACKENDS)},
                 "confirm_output_safe": {"type": "boolean", "default": False},
                 "dry_run": {"type": "boolean", "default": False},
                 "skip_hardware": {"type": "boolean", "default": False},
@@ -440,6 +450,40 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "mcu_virtual_hil_run",
+        "description": "Execute a boardless virtual HIL scenario (`virtual` deterministic playbook/JSONL worker or `velxio` external bridge). Always keeps hardware_verified=false.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scenario_path": {"type": "string"},
+                "scenario": {"type": "object"},
+                "backend": {"type": "string", "enum": list(SUPPORTED_VIRTUAL_BACKENDS), "default": "virtual"},
+                "firmware_path": {"type": "string"},
+                "out_dir": {"type": "string"},
+                "velxio_url": {"type": "string"},
+                "velxio_cli": {"type": "string"},
+                "velxio_mcp_script": {"type": "string"},
+                "timeout_s": {"type": "number", "default": 5.0},
+                "probe_default_local": {"type": "boolean", "default": True},
+                "allow_missing_image": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "mcu_velxio_probe",
+        "description": "Probe external Velxio HTTP /health service, JSON-Lines CLI wrapper, or MCP script (never fabricates connectivity when offline).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "cli_path": {"type": "string"},
+                "mcp_script": {"type": "string"},
+                "timeout_s": {"type": "number", "default": 1.5},
+                "probe_default_local": {"type": "boolean", "default": True},
+            },
+        },
+    },
 ]
 
 
@@ -447,6 +491,10 @@ def _make_backend(args: dict[str, Any]):
     mode = args.get("backend", "jlink")
     if mode == "mock":
         return MockBackend(args["mock_json"])
+    if mode == "virtual":
+        if not args.get("scenario_path"):
+            raise ValueError("backend='virtual' requires scenario_path")
+        return VirtualScenarioBackend(args["scenario_path"])
     if mode == "probe-rs":
         return ProbeRsBackend(
             device=args["device"],
@@ -697,6 +745,37 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             method=args.get("method"),
             core=int(args.get("core", 0)),
             dry_run=bool(args.get("dry_run", False)),
+        )
+    if name == "mcu_virtual_hil_run":
+        target_input = args.get("scenario") if args.get("scenario") is not None else args.get("scenario_path")
+        if target_input is None:
+            raise ValueError("Provide scenario_path or scenario object")
+        bk = str(args.get("backend", "virtual")).strip().lower()
+        if bk == "velxio":
+            return run_velxio_hil_session(
+                target_input,
+                firmware_path=args.get("firmware_path"),
+                url=args.get("velxio_url"),
+                cli_path=args.get("velxio_cli"),
+                mcp_script=args.get("velxio_mcp_script"),
+                timeout_s=float(args.get("timeout_s", 5.0)),
+                probe_default_local=bool(args.get("probe_default_local", True)),
+                allow_missing_image=args.get("allow_missing_image"),
+                out_dir=args.get("out_dir"),
+            )
+        return run_virtual_hil_scenario(
+            target_input,
+            firmware_path=args.get("firmware_path"),
+            out_dir=args.get("out_dir"),
+            allow_missing_image=args.get("allow_missing_image"),
+        )
+    if name == "mcu_velxio_probe":
+        return probe_velxio(
+            url=args.get("url"),
+            cli_path=args.get("cli_path"),
+            mcp_script=args.get("mcp_script"),
+            timeout_s=float(args.get("timeout_s", 1.5)),
+            probe_default_local=bool(args.get("probe_default_local", True)),
         )
     raise ValueError(f"Unknown MCP tool: {name}")
 

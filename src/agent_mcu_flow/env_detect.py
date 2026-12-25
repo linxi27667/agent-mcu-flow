@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_mcu_flow.probe_rs import find_probe_rs, probe_rs_install_hints
+from agent_mcu_flow.virtual_hil import probe_velxio
 
 
 def _find_first(candidates: list[Path | str | None]) -> str | None:
@@ -165,6 +166,7 @@ def detect_environment(project_path: str | Path = ".") -> dict[str, Any]:
             ]
         ),
         "probe_rs": find_probe_rs(),
+        "velxio_cli": shutil.which("velxio") or os.environ.get("VELXIO_CLI"),
         "openocd": shutil.which("openocd"),
         "cppcheck": shutil.which("cppcheck"),
     }
@@ -216,4 +218,12 @@ def detect_environment(project_path: str | Path = ".") -> dict[str, Any]:
     }
     if not tools["probe_rs"]:
         result["probe_rs_install_hints"] = probe_rs_install_hints()
+    vel_env = probe_velxio(probe_default_local=False)
+    result["virtual_hil"] = {
+        "virtual_backend_ready": True,
+        "velxio_mode": vel_env["mode"],
+        "velxio_available": vel_env["available"],
+    }
+    if not vel_env["available"]:
+        result["velxio_setup_hints"] = vel_env["setup_hints"]
     return result

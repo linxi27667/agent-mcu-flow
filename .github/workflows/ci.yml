@@ -67,6 +67,10 @@ jobs:
           uv run agent-mcu pin-audit /tmp/dual_pilot/docs/hardware_spec.json /tmp/dual_pilot/app/user/config/board_pins.h --json
           uv run agent-mcu host-test /tmp/dual_pilot --json
           uv run agent-mcu hil-run /tmp/dual_pilot/mcu_flow.json --dry-run --evidence-dir /tmp/ev_dual --json
+          uv run agent-mcu virtual-hil examples/virtual-hil/stm32f407_safety_scenario.json --out-dir /tmp/vhil_stm32 --json
+          uv run agent-mcu virtual-hil examples/virtual-hil/esp32s3_velxio_scenario.json --backend virtual --out-dir /tmp/vhil_esp32 --json
+          uv run agent-mcu hil-run examples/virtual-hil/mcu_flow.virtual.json --backend virtual --evidence-dir /tmp/ev_vhil --json
+          uv run agent-mcu clock-check --backend virtual --scenario examples/virtual-hil/stm32f407_safety_scenario.json --family STM32F407ZE --hse-mhz 8 --expect-sysclk-mhz 168 --json
 
   stm32f407-arm-gcc-and-size-gate:
     runs-on: ubuntu-latest

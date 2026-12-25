@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.5."""
+"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.6."""
 from __future__ import annotations
 
 import argparse
@@ -21,7 +21,6 @@ from agent_mcu_flow.mcp_server import serve_stdio
 from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
 from agent_mcu_flow.probe_rs import (
     SUPPORTED_BINARY_FORMATS,
-    SUPPORTED_HW_BACKENDS,
     SUPPORTED_PROTOCOLS,
     SUPPORTED_RESET_METHODS,
     SUPPORTED_RTT_CHANNEL_MODES,
@@ -48,6 +47,14 @@ from agent_mcu_flow.svd import (
     query_svd_payload,
     read_and_assert_registers,
 )
+from agent_mcu_flow.virtual_hil import (
+    SUPPORTED_HIL_BACKENDS,
+    SUPPORTED_VIRTUAL_BACKENDS,
+    VirtualScenarioBackend,
+    probe_velxio,
+    run_velxio_hil_session,
+    run_virtual_hil_scenario,
+)
 
 
 def _emit(payload: Any, as_json: bool = True) -> None:
@@ -62,6 +69,10 @@ def _hw_backend(args: argparse.Namespace):
         if not args.mock_json:
             raise ValueError("--backend mock requires --mock-json")
         return MockBackend(args.mock_json)
+    if args.backend == "virtual":
+        if not getattr(args, "scenario", None):
+            raise ValueError("--backend virtual requires --scenario <scenario.json>")
+        return VirtualScenarioBackend(args.scenario)
     if not args.device:
         raise ValueError("Hardware backend requires --device")
     if args.backend == "probe-rs":
@@ -81,7 +92,7 @@ def _hw_backend(args: argparse.Namespace):
 
 
 def _add_hw_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--backend", choices=["jlink", "gdb", "probe-rs", "mock"], default="jlink")
+    p.add_argument("--backend", choices=["jlink", "gdb", "probe-rs", "virtual", "mock"], default="jlink")
     p.add_argument("--device", help="Target MCU device (e.g. STM32F407ZE)")
     p.add_argument("--interface", choices=["SWD", "JTAG"], default="SWD")
     p.add_argument("--protocol", choices=list(SUPPORTED_PROTOCOLS), help="Optional probe-rs wire protocol (swd|jtag|cjtag)")
@@ -90,6 +101,7 @@ def _add_hw_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--probe", help="Explicit probe-rs selector (VID:PID[:Serial] or dev://...)")
     p.add_argument("--connect-under-reset", action="store_true", help="Assert reset while attaching (probe-rs)")
     p.add_argument("--mock-json", help="Offline register snapshot JSON")
+    p.add_argument("--scenario", help="Virtual HIL scenario JSON (for --backend virtual)")
     p.add_argument("--json", action="store_true", help="Emit JSON output")
 
 
@@ -240,12 +252,33 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_hil = sub.add_parser("hil-run", help="Execute declarative mcu_flow.json closed-loop HIL verification")
     p_hil.add_argument("config", type=Path, help="Path to mcu_flow.json")
-    p_hil.add_argument("--backend", choices=list(SUPPORTED_HW_BACKENDS), help="Override hardware backend (probe-rs|jlink|openocd|pyocd)")
+    p_hil.add_argument("--backend", choices=list(SUPPORTED_HIL_BACKENDS), help="Override HIL backend (probe-rs|jlink|openocd|pyocd|virtual|velxio)")
     p_hil.add_argument("--confirm-output-safe", action="store_true")
     p_hil.add_argument("--dry-run", action="store_true")
     p_hil.add_argument("--skip-hardware", action="store_true")
     p_hil.add_argument("--evidence-dir", type=Path)
     p_hil.add_argument("--json", action="store_true")
+
+    p_vhil = sub.add_parser("virtual-hil", help="Run boardless virtual HIL scenario (`virtual` playbook/worker or `velxio` bridge)")
+    p_vhil.add_argument("scenario", type=Path, help="Path to scenario JSON or mcu_flow.json")
+    p_vhil.add_argument("--backend", choices=list(SUPPORTED_VIRTUAL_BACKENDS), default="virtual")
+    p_vhil.add_argument("--firmware", type=Path, help="Optional firmware image (.elf/.hex/.bin/.uf2) for virtual flash check")
+    p_vhil.add_argument("--out-dir", type=Path, help="Directory to write virtual_events.json, virtual_rtt.jsonl, and virtual_report.json")
+    p_vhil.add_argument("--velxio-url", help="External Velxio base URL (e.g. http://127.0.0.1:3080)")
+    p_vhil.add_argument("--velxio-cli", help="Optional JSON-Lines compatible Velxio CLI executable")
+    p_vhil.add_argument("--velxio-mcp-script", help="Optional path to Velxio backend/mcp_server.py")
+    p_vhil.add_argument("--timeout", type=float, default=5.0)
+    p_vhil.add_argument("--no-default-local", action="store_true", help="Do not probe http://127.0.0.1:3080 automatically")
+    p_vhil.add_argument("--allow-missing-image", action="store_true")
+    p_vhil.add_argument("--json", action="store_true")
+
+    p_vp = sub.add_parser("velxio-probe", help="Probe external Velxio HTTP service, CLI wrapper, or MCP script")
+    p_vp.add_argument("--url", help="Explicit Velxio base URL (defaults to VELXIO_URL or http://127.0.0.1:3080)")
+    p_vp.add_argument("--cli", help="Explicit Velxio CLI path (defaults to VELXIO_CLI or PATH)")
+    p_vp.add_argument("--mcp-script", help="Explicit Velxio MCP script path (defaults to VELXIO_MCP_SCRIPT)")
+    p_vp.add_argument("--timeout", type=float, default=1.5)
+    p_vp.add_argument("--no-default-local", action="store_true")
+    p_vp.add_argument("--json", action="store_true")
 
     p_pri = sub.add_parser("probe-rs-info", help="Identify connected chip via probe-rs or query built-in chip registry")
     p_pri.add_argument("--chip", help="Query built-in probe-rs chip registry offline without attaching")
@@ -504,6 +537,38 @@ def main(argv: list[str] | None = None) -> int:
             )
             _emit(rep, True)
             return 0 if rep["passed"] else 2
+        if args.cmd == "virtual-hil":
+            if args.backend == "velxio":
+                rep = run_velxio_hil_session(
+                    args.scenario,
+                    firmware_path=args.firmware,
+                    url=args.velxio_url,
+                    cli_path=args.velxio_cli,
+                    mcp_script=args.velxio_mcp_script,
+                    timeout_s=args.timeout,
+                    probe_default_local=not args.no_default_local,
+                    allow_missing_image=True if args.allow_missing_image else None,
+                    out_dir=args.out_dir,
+                )
+            else:
+                rep = run_virtual_hil_scenario(
+                    args.scenario,
+                    firmware_path=args.firmware,
+                    out_dir=args.out_dir,
+                    allow_missing_image=True if args.allow_missing_image else None,
+                )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "velxio-probe":
+            rep = probe_velxio(
+                url=args.url,
+                cli_path=args.cli,
+                mcp_script=args.mcp_script,
+                timeout_s=args.timeout,
+                probe_default_local=not args.no_default_local,
+            )
+            _emit(rep, True)
+            return 0 if rep["available"] else 2
         if args.cmd == "probe-rs-info":
             if args.chip:
                 rep = probe_rs_chip_info(args.chip)

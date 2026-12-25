@@ -1,0 +1,147 @@
+{
+  "project": "stm32f407_virtual_safety",
+  "target": "stm32",
+  "device": "STM32F407ZETx",
+  "virtual_ms": 1500,
+  "allow_missing_image": true,
+  "initial_state": "SAFETY_IDLE",
+  "initial_pins": {
+    "PA0": 0,
+    "PG13": 0
+  },
+  "initial_memory": {
+    "0x40023800": "0x03030000",
+    "0x40023804": "0x07405408",
+    "0x40023808": "0x0000940A",
+    "0x40023C00": "0x00000705"
+  },
+  "initial_core_regs": {
+    "PC": "0x08001234",
+    "LR": "0x08001001",
+    "MSP": "0x2001FF00",
+    "PSP": "0x2001F000",
+    "CFSR": "0x00000000",
+    "HFSR": "0x00000000"
+  },
+  "events": [
+    {
+      "type": "rtt_tx",
+      "channel": 0,
+      "level": "I",
+      "virtual_ms": 10,
+      "message": "[BOOT] STM32F407ZETx SYSCLK=168MHz BOOT_OK"
+    },
+    {
+      "type": "state_change",
+      "state": "SAFETY_PRECHECK",
+      "virtual_ms": 50,
+      "reason": "startup_selftest"
+    },
+    {
+      "type": "rtt_tx",
+      "channel": 0,
+      "level": "I",
+      "virtual_ms": 55,
+      "message": "[FSM] SAFETY SAFETY_IDLE -> SAFETY_PRECHECK"
+    },
+    {
+      "type": "i2c_trace",
+      "bus": 1,
+      "addr": 104,
+      "op": "read",
+      "data_hex": "68",
+      "virtual_ms": 80
+    }
+  ],
+  "rules": [
+    {
+      "name": "estop_pin_asserted",
+      "when": {
+        "cmd": "set_pin",
+        "pin": "PA0",
+        "value": 1,
+        "from_state": "SAFETY_PRECHECK"
+      },
+      "delay_ms": 15,
+      "to_state": "SAFETY_FAULT",
+      "set_pins": {
+        "PG13": 1
+      },
+      "emit": [
+        {
+          "type": "rtt_tx",
+          "channel": 0,
+          "level": "W",
+          "offset_ms": 2,
+          "message": "[FSM] SAFETY SAFETY_PRECHECK -> SAFETY_FAULT (estop)"
+        }
+      ]
+    },
+    {
+      "name": "uart_status_query",
+      "when": {
+        "cmd": "uart_send",
+        "uart": 1,
+        "contains": "STATUS"
+      },
+      "emit": [
+        {
+          "type": "uart_tx",
+          "uart": 1,
+          "text": "[INFO] STATUS=FAULT PG13=1"
+        }
+      ]
+    }
+  ],
+  "stimuli": [
+    {
+      "at_ms": 200,
+      "cmd": "set_pin",
+      "pin": "PA0",
+      "value": 1
+    },
+    {
+      "at_ms": 350,
+      "cmd": "uart_send",
+      "uart": 1,
+      "text": "STATUS\n"
+    }
+  ],
+  "assertions": {
+    "required_log_patterns": [
+      "\\[BOOT\\].*BOOT_OK",
+      "\\[FSM\\] SAFETY SAFETY_IDLE -> SAFETY_PRECHECK",
+      "\\[FSM\\] SAFETY SAFETY_PRECHECK -> SAFETY_FAULT",
+      "STATUS=FAULT PG13=1"
+    ],
+    "forbidden_log_patterns": [
+      "HardFault",
+      "assert_failed",
+      "Guru Meditation"
+    ],
+    "expect_gpio": [
+      {
+        "pin": "PG13",
+        "state": 1,
+        "at_or_after_ms": 200,
+        "at_or_before_ms": 500
+      }
+    ],
+    "expect_states": [
+      "SAFETY_IDLE",
+      "SAFETY_PRECHECK",
+      "SAFETY_FAULT"
+    ],
+    "expect_final_state": "SAFETY_FAULT",
+    "expect_events": [
+      {
+        "type": "i2c_trace",
+        "bus": 1,
+        "addr": 104
+      }
+    ],
+    "expect_memory": {
+      "0x40023C00": "0x00000705"
+    }
+  }
+}

@@ -1,6 +1,6 @@
-# Pluggable Virtual Simulation HIL Interface (Draft Contract)
+# Pluggable Virtual Simulation HIL Interface (v0.6.0 Implemented Contract)
 
-This document defines the future pluggable **virtual simulation HIL backend** contract for `agent-mcu-flow`, enabling boardless CI regression runs alongside physical probe backends (`probe-rs | jlink | openocd | pyocd`).
+This document defines the pluggable **virtual simulation HIL backend** contract implemented in `src/agent_mcu_flow/virtual_hil.py`, enabling boardless CI regression runs alongside physical probe backends (`probe-rs | jlink | openocd | pyocd | virtual | velxio`).
 
 > **Clean-room & License Note**: Architectural concepts in this contract (process-isolated emulator workers communicating via newline-delimited JSON over `stdin`/`stdout` with dedicated `stderr` diagnostics) were informed by studying open-source multi-board emulators such as Velxio (AGPLv3). No Velxio source code, binaries, or proprietary assets are copied into `agent-mcu-flow` (MIT).
 
@@ -69,9 +69,13 @@ A virtual HIL worker executable accepts a single JSON configuration object on `s
 
 ---
 
-## 3. Python Adapter Interface (`TargetBackend` Extension)
+## 3. Python Adapter Interface (`src/agent_mcu_flow/virtual_hil.py`)
 
-Future implementations under `src/agent_mcu_flow/virtual_hil.py` should implement a minimal protocol compatible with `TargetBackend` and `hil_runner.py`:
+Implemented under `src/agent_mcu_flow/virtual_hil.py` compatible with `TargetBackend` and `hil_runner.py`:
+
+- **`VirtualScenarioBackend` (`backend="virtual"`, `engine="playbook"`)**: Pure-stdlib deterministic state machine and timeline/stimulus replayer supporting `read_words`, `read_core_regs`, `set_pin`, `set_adc`, `send_uart`, `drain_events`, and `stop`.
+- **`run_jsonl_worker_session` (`backend="virtual"`, `engine="worker"`)**: Process-isolated child runner speaking Section 2 JSON Lines over `stdin`/`stdout` with dedicated `stderr` diagnostics.
+- **`probe_velxio` / `run_velxio_hil_session` (`backend="velxio"`)**: Optional external bridge adapter probing `VELXIO_URL` (default `http://127.0.0.1:3080` `/health`), `VELXIO_CLI` / `velxio`, or `VELXIO_MCP_SCRIPT`. Uses a minimal pure-stdlib RFC 6455 WebSocket client for `/api/simulation/ws/{client_id}` and never fabricates connections when offline.
 
 ```python
 from typing import Protocol, Any
@@ -103,25 +107,36 @@ Integrating `read_words` / `read_core_regs` reuses the existing zero-dependency 
 
 ---
 
-## 5. Planned `mcu_flow.json` Configuration Extension
+## 5. `mcu_flow.json` Configuration Extension (Implemented)
 
 ```json
 {
   "project": "stm32f407_ci_virtual",
   "target": "stm32",
-  "device": "STM32F407ZE",
+  "device": "STM32F407ZETx",
+  "hardware": {
+    "backend": "virtual",
+    "hse_mhz": 8,
+    "expect_sysclk_mhz": 168
+  },
   "virtual_hardware": {
     "enabled": true,
-    "adapter": "custom-worker",
-    "worker_cmd": ["python", "sim/my_mcu_worker.py"],
+    "backend": "virtual",
+    "worker_cmd": ["python3", "examples/virtual-hil/sample_jsonl_worker.py"],
     "virtual_ms": 2000,
     "stimuli": [
       {"at_ms": 200, "cmd": "set_pin", "pin": "PA0", "value": 1}
     ],
-    "required_log_patterns": ["\\[BOOT\\].*BOOT_OK", "\\[FSM\\] SAFETY"],
-    "forbidden_log_patterns": ["HardFault", "assert_failed"]
+    "assertions": {
+      "required_log_patterns": ["\\[BOOT\\].*BOOT_OK", "\\[FSM\\] SAFETY"],
+      "forbidden_log_patterns": ["HardFault", "assert_failed"]
+    }
   }
 }
 ```
 
-When `--virtual` (planned) is selected in `hil-run`, `manifest.json` records `hardware_verified: false` and `virtual_verified: true|false`, preserving strict separation between software/simulation CI passes and physical bench sign-off.
+When `--backend virtual` or `--backend velxio` is selected in `hil-run` (or `agent-mcu virtual-hil`), `manifest.json` records `hardware_verified: false`, `virtual_verified: true|false`, and `simulation_backend: "virtual"|"velxio"`, preserving strict separation between software/simulation CI passes and physical bench sign-off.
+
+### External Velxio OSS vs Pro Honesty Note
+
+Self-hosted Velxio OSS (`ghcr.io/davidmonterocrespo24/velxio:master`) supports **AVR, RP2040, and ESP32/S3/C3** via QEMU/browser workers. **STM32 and Raspberry Pi Linux** are only enabled in Velxio Pro/Desktop. When `--backend velxio` detects an OSS endpoint for `stm32`, `agent-mcu` returns `status: "unsupported_board"`, `passed: false`, and `virtual_verified: false`, pointing to `--backend virtual` or a custom QEMU/Renode JSONL worker.

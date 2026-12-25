@@ -1,0 +1,21 @@
+{
+  "project": "stm32f407_ci_virtual_hil",
+  "target": "stm32",
+  "device": "STM32F407ZETx",
+  "project_root": "../stm32f407-dual-track/track_b_baremetal_reg",
+  "gates": {
+    "arch_check": true,
+    "arch_strict": true
+  },
+  "hardware": {
+    "backend": "virtual",
+    "hse_mhz": 8,
+    "expect_sysclk_mhz": 168
+  },
+  "virtual_hardware": {
+    "enabled": true,
+    "backend": "virtual",
+    "allow_missing_image": true,
+    "scenario_path": "../../virtual-hil/stm32f407_safety_scenario.json"
+  }
+}

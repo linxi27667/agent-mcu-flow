@@ -18,7 +18,6 @@ from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.pin_contract import audit_pin_contract
 from agent_mcu_flow.probe_rs import (
-    SUPPORTED_HW_BACKENDS,
     ProbeRsBackend,
     SafetyLockError,
     convert_probe_rs_rtt_to_jsonl,
@@ -34,18 +33,40 @@ from agent_mcu_flow.svd import (
     find_segger_tool,
     read_and_assert_registers,
 )
+from agent_mcu_flow.virtual_hil import (
+    SUPPORTED_HIL_BACKENDS,
+    SUPPORTED_VIRTUAL_BACKENDS,
+    VirtualScenarioBackend,
+    check_virtual_flash_image,
+    run_velxio_hil_session,
+    run_virtual_hil_scenario,
+)
 
 SUPPORTED_TARGETS = {"stm32", "esp32", "mspm0"}
-_ALLOWED_FLASH_BACKENDS = set(SUPPORTED_HW_BACKENDS) | {"cube-programmer"}
+_ALLOWED_FLASH_BACKENDS = set(SUPPORTED_HIL_BACKENDS) | {"cube-programmer"}
 
 
-def resolve_hw_backend_name(hw: dict[str, Any], override: str | None = None) -> str:
-    """Resolve unified hardware backend (`probe-rs | jlink | openocd | pyocd`), preserving legacy `flasher`."""
-    raw = override if override else (hw.get("backend") or hw.get("flasher") or "jlink")
+def resolve_hw_backend_name(
+    hw: dict[str, Any],
+    override: str | None = None,
+    virtual_hw: dict[str, Any] | None = None,
+) -> str:
+    """Resolve unified HIL backend (`probe-rs | jlink | openocd | pyocd | virtual | velxio`)."""
+    vh = virtual_hw or {}
+    if override:
+        raw = override
+    elif hw.get("backend"):
+        raw = hw["backend"]
+    elif hw.get("flasher"):
+        raw = hw["flasher"]
+    elif vh.get("enabled"):
+        raw = vh.get("backend") or "virtual"
+    else:
+        raw = "jlink"
     name = str(raw).strip().lower()
     if name not in _ALLOWED_FLASH_BACKENDS:
         raise ValueError(
-            f"Unsupported hardware backend '{raw}'; expected one of: {', '.join(SUPPORTED_HW_BACKENDS)}"
+            f"Unsupported HIL backend '{raw}'; expected one of: {', '.join(SUPPORTED_HIL_BACKENDS)}"
         )
     return name
 
@@ -366,7 +387,16 @@ def _render_report_markdown(manifest: dict[str, Any]) -> str:
     hw_badge = (
         "VERIFIED"
         if manifest["hardware_verified"]
-        else ("SKIPPED (not verified on target hardware)" if (mode["dry_run"] or mode["skip_hardware"]) else "NOT VERIFIED")
+        else (
+            "NOT VERIFIED (virtual simulation only)"
+            if manifest.get("simulation_backend")
+            else ("SKIPPED (not verified on target hardware)" if (mode["dry_run"] or mode["skip_hardware"]) else "NOT VERIFIED")
+        )
+    )
+    virt_badge = (
+        "VERIFIED"
+        if manifest.get("virtual_verified")
+        else ("NOT APPLICABLE (physical backend)" if not manifest.get("simulation_backend") else ("SKIPPED" if (mode["dry_run"] or mode["skip_hardware"]) else "NOT VERIFIED"))
     )
 
     lines = [
@@ -383,6 +413,7 @@ def _render_report_markdown(manifest: dict[str, Any]) -> str:
         f"| Overall Status | **{manifest['status'].upper()}** (`passed={manifest['passed']}`) |",
         f"| Software Gates | {'PASSED' if manifest['software_gates_passed'] else 'FAILED'} |",
         f"| Hardware Verification | **{hw_badge}** |",
+        f"| Virtual Verification | **{virt_badge}** |",
         f"| Started / Finished (UTC) | `{manifest['started_at']}` -> `{manifest['finished_at']}` ({manifest['total_elapsed_ms']} ms) |",
         f"| Stage Counts | total={summary['total']}, passed={summary['passed']}, failed={summary['failed']}, skipped={summary['skipped']} |",
         "",
@@ -438,6 +469,7 @@ def _finalize_and_write_bundle(
     stages: list[dict[str, Any]],
     artifacts: list[str],
     backend: str = "jlink",
+    simulation_backend: str | None = None,
     safety_blocked: bool = False,
     top_error: str | None = None,
 ) -> dict[str, Any]:
@@ -450,14 +482,24 @@ def _finalize_and_write_bundle(
 
     sw_stages = [s for s in stages if s["kind"] in {"software", "build"}]
     hw_stages = [s for s in stages if s["kind"] == "hardware"]
+    virt_stages = [s for s in stages if s["kind"] == "virtual"]
 
     software_gates_passed = all(s["status"] != "failed" for s in sw_stages)
+    is_virtual = simulation_backend is not None
     hardware_verified = (
-        not dry_run
+        not is_virtual
+        and not dry_run
         and not skip_hardware
         and not safety_blocked
         and len(hw_stages) > 0
         and all(s["status"] == "passed" for s in hw_stages)
+    )
+    virtual_verified = (
+        is_virtual
+        and not dry_run
+        and not skip_hardware
+        and len(virt_stages) > 0
+        and all(s["status"] == "passed" for s in virt_stages)
     )
 
     if safety_blocked:
@@ -466,11 +508,13 @@ def _finalize_and_write_bundle(
     elif failed_n > 0:
         status = "failed"
         overall_passed = False
-    elif hw_stages and any(s["status"] == "skipped" for s in hw_stages):
+    elif (hw_stages and any(s["status"] == "skipped" for s in hw_stages)) or (
+        virt_stages and any(s["status"] == "skipped" for s in virt_stages)
+    ):
         status = "dry_run_passed" if dry_run else "software_only_passed"
         overall_passed = True
     else:
-        status = "passed"
+        status = "virtual_passed" if virtual_verified else "passed"
         overall_passed = True
 
     manifest_path = ev_dir / "manifest.json"
@@ -483,6 +527,7 @@ def _finalize_and_write_bundle(
         "target": target,
         "device": device,
         "backend": backend,
+        "simulation_backend": simulation_backend,
         "config_path": str(cfg_path),
         "project_root": str(base_dir),
         "evidence_dir": str(ev_dir),
@@ -498,6 +543,7 @@ def _finalize_and_write_bundle(
         "passed": overall_passed,
         "software_gates_passed": software_gates_passed,
         "hardware_verified": hardware_verified,
+        "virtual_verified": virtual_verified,
         "safety_blocked": safety_blocked,
         "error": top_error,
         "summary": {
@@ -549,7 +595,10 @@ def run_hil_flow(
     build_cfg: dict[str, Any] = dict(cfg.get("build") or {})
     gates: dict[str, Any] = dict(cfg.get("gates") or {})
     hw: dict[str, Any] = dict(cfg.get("hardware") or {})
-    backend_name = resolve_hw_backend_name(hw, override=backend)
+    virtual_hw: dict[str, Any] = dict(cfg.get("virtual_hardware") or {})
+    backend_name = resolve_hw_backend_name(hw, override=backend, virtual_hw=virtual_hw)
+    is_virtual = backend_name in SUPPORTED_VIRTUAL_BACKENDS
+    simulation_backend = backend_name if is_virtual else None
     ext_capture_raw = cfg.get("external_capture_cmd")
     ext_capture_cmd: list[str] = (
         _format_cmd_template(list(ext_capture_raw), evidence_dir=ev_dir, project_root=base_dir, device=device)
@@ -562,7 +611,7 @@ def run_hil_flow(
     stages: list[dict[str, Any]] = []
     artifacts: list[str] = []
 
-    flash_requested = bool(hw) and hw.get("flash", True) is not False
+    flash_requested = (not is_virtual) and bool(hw) and hw.get("flash", True) is not False
 
     # Enforce hardware safety lock up-front when real flashing is requested
     if flash_requested and not dry_run and not skip_hardware and not confirm_output_safe:
@@ -1012,9 +1061,240 @@ def run_hil_flow(
                         }
                     )
 
-    # ==================== 3. Hardware Stages ====================
+    # ==================== 3. Hardware or Virtual Simulation Stages ====================
 
     skip_reason = "dry_run" if dry_run else ("skip_hardware" if skip_hardware else None)
+
+    if is_virtual:
+        # Build merged virtual configuration preserving project/build/hardware assertions
+        merged_virt: dict[str, Any] = {
+            "project": project,
+            "target": target,
+            "device": device,
+            "build": build_cfg,
+            "hardware": hw,
+            **virtual_hw,
+        }
+        if virtual_hw.get("scenario_path"):
+            sc_p = _resolve_path(base_dir, virtual_hw["scenario_path"])
+            sc_data = json.loads(sc_p.read_text(encoding="utf-8-sig"))
+            if isinstance(sc_data, dict):
+                merged_virt = {**sc_data, **{k: v for k, v in merged_virt.items() if k != "scenario_path"}}
+
+        fw_candidate = _locate_firmware_image(base_dir, build_cfg, prefer_elf=True) or (
+            _resolve_path(base_dir, virtual_hw["firmware_path"]) if virtual_hw.get("firmware_path") else None
+        )
+        planned_virt_cmd = ["agent-mcu", "virtual-hil", str(cfg_path), "--backend", backend_name, "--out-dir", str(ev_dir), "--json"]
+
+        if skip_reason is not None:
+            stages.append(
+                {
+                    "name": "virtual_flash_check",
+                    "kind": "virtual",
+                    "status": "skipped",
+                    "elapsed_ms": 0.0,
+                    "summary": f"Skipped ({skip_reason}); virtual flash image check not executed",
+                    "planned_commands": [planned_virt_cmd],
+                    "artifacts": [],
+                    "details": {"reason": skip_reason, "simulation_backend": backend_name},
+                    "error": None,
+                }
+            )
+            stages.append(
+                {
+                    "name": "virtual_sim",
+                    "kind": "virtual",
+                    "status": "skipped",
+                    "elapsed_ms": 0.0,
+                    "summary": f"Skipped ({skip_reason}); virtual simulation ({backend_name}) not executed",
+                    "planned_commands": [planned_virt_cmd],
+                    "artifacts": [],
+                    "details": {"reason": skip_reason, "simulation_backend": backend_name},
+                    "error": None,
+                }
+            )
+        else:
+            st_t0 = time.perf_counter()
+            allow_missing = bool(virtual_hw.get("allow_missing_image", True if fw_candidate is None else False))
+            fc = check_virtual_flash_image(
+                fw_candidate,
+                target=target,
+                base_address=virtual_hw.get("base_address"),
+                allow_missing_image=allow_missing,
+            )
+            art_fc = _write_json(ev_dir / "virtual_flash_check.json", fc)
+            artifacts.append(art_fc)
+            stages.append(
+                {
+                    "name": "virtual_flash_check",
+                    "kind": "virtual",
+                    "status": "passed" if fc["passed"] else "failed",
+                    "elapsed_ms": round((time.perf_counter() - st_t0) * 1000.0, 2),
+                    "summary": f"format={fc['format']}, image_present={fc['image_present']}, arch={fc.get('arch') or 'n/a'}",
+                    "planned_commands": [planned_virt_cmd],
+                    "artifacts": [art_fc],
+                    "details": fc,
+                    "error": None if fc["passed"] else "; ".join(fc.get("errors") or ["Virtual flash check failed"]),
+                }
+            )
+
+            st_t1 = time.perf_counter()
+            if backend_name == "velxio":
+                vel_cfg = merged_virt.get("velxio") if isinstance(merged_virt.get("velxio"), dict) else {}
+                vrep = run_velxio_hil_session(
+                    merged_virt,
+                    firmware_path=fw_candidate,
+                    url=vel_cfg.get("url"),
+                    cli_path=vel_cfg.get("cli_path"),
+                    mcp_script=vel_cfg.get("mcp_script"),
+                    timeout_s=float(merged_virt.get("timeout_s", 5.0)),
+                    allow_missing_image=allow_missing,
+                    out_dir=ev_dir,
+                    base_dir=base_dir,
+                )
+            else:
+                vrep = run_virtual_hil_scenario(
+                    merged_virt,
+                    firmware_path=fw_candidate,
+                    out_dir=ev_dir,
+                    allow_missing_image=allow_missing,
+                    base_dir=base_dir,
+                )
+            for art_path in (vrep.get("artifacts") or {}).values():
+                if art_path:
+                    artifacts.append(str(art_path))
+            v_ok = bool(vrep["passed"])
+            stages.append(
+                {
+                    "name": "virtual_sim",
+                    "kind": "virtual",
+                    "status": "passed" if v_ok else "failed",
+                    "elapsed_ms": round((time.perf_counter() - st_t1) * 1000.0, 2),
+                    "summary": (
+                        f"backend={backend_name}, engine={vrep.get('engine')}, "
+                        f"events={vrep.get('event_count', 0)}, assertions={len(vrep.get('assertions') or [])}"
+                    ),
+                    "planned_commands": [planned_virt_cmd],
+                    "artifacts": [str(p) for p in (vrep.get("artifacts") or {}).values() if p],
+                    "details": {
+                        "status": vrep.get("status"),
+                        "engine": vrep.get("engine"),
+                        "virtual_verified": vrep.get("virtual_verified", False),
+                        "hardware_verified": False,
+                        "final_state": vrep.get("final_state"),
+                        "final_pins": vrep.get("final_pins"),
+                        "errors": vrep.get("errors"),
+                        "setup_hints": vrep.get("setup_hints"),
+                    },
+                    "error": None if v_ok else "; ".join(vrep.get("errors") or [f"Virtual backend '{backend_name}' failed"]),
+                }
+            )
+
+            # Reuse zero-dep clock-check & svd-read engines on virtual memory snapshot when available
+            if backend_name == "virtual" and vrep.get("memory_hex"):
+                v_backend = VirtualScenarioBackend({**merged_virt, "initial_memory": vrep["memory_hex"]})
+                if target == "stm32" and (hw.get("expect_sysclk_mhz") is not None or hw.get("clock_check") is True):
+                    st_tc = time.perf_counter()
+                    try:
+                        creq = analyze_stm32_clock(
+                            str(hw.get("clock_family") or device),
+                            v_backend,
+                            hse_mhz=float(hw.get("hse_mhz", 8.0)),
+                            expect_sysclk_mhz=float(hw["expect_sysclk_mhz"]) if hw.get("expect_sysclk_mhz") is not None else None,
+                            tolerance_mhz=float(hw.get("tolerance_mhz", 0.5)),
+                        )
+                        art_c = _write_json(ev_dir / "clock_check.json", creq)
+                        artifacts.append(art_c)
+                        c_ok = bool(creq["passed"])
+                        stages.append(
+                            {
+                                "name": "clock_check",
+                                "kind": "virtual",
+                                "status": "passed" if c_ok else "failed",
+                                "elapsed_ms": round((time.perf_counter() - st_tc) * 1000.0, 2),
+                                "summary": f"[virtual] SYSCLK={creq.get('clocks_mhz', {}).get('SYSCLK')} MHz",
+                                "planned_commands": [_plan_clock_command(device, hw, backend_name="virtual")],
+                                "artifacts": [art_c],
+                                "details": creq.get("clocks_mhz", {}),
+                                "error": None if c_ok else "Virtual SYSCLK verification failed",
+                            }
+                        )
+                    except Exception as exc:
+                        stages.append(
+                            {
+                                "name": "clock_check",
+                                "kind": "virtual",
+                                "status": "failed",
+                                "elapsed_ms": round((time.perf_counter() - st_tc) * 1000.0, 2),
+                                "summary": f"[virtual] clock_check error: {exc}",
+                                "planned_commands": [_plan_clock_command(device, hw, backend_name="virtual")],
+                                "artifacts": [],
+                                "details": {},
+                                "error": str(exc),
+                            }
+                        )
+
+                reg_targets = list(hw.get("register_targets") or [])
+                if reg_targets and hw.get("svd_path"):
+                    st_ts = time.perf_counter()
+                    try:
+                        svd_file = discover_svd(device, str(_resolve_path(base_dir, hw["svd_path"])))
+                        if not svd_file:
+                            raise FileNotFoundError("SVD file not found")
+                        srep = read_and_assert_registers(
+                            svd_file,
+                            v_backend,
+                            reg_targets,
+                            expectations=list(hw.get("register_expect") or []),
+                        )
+                        art_s = _write_json(ev_dir / "svd_read.json", srep)
+                        artifacts.append(art_s)
+                        s_ok = bool(srep["passed"])
+                        stages.append(
+                            {
+                                "name": "svd_read",
+                                "kind": "virtual",
+                                "status": "passed" if s_ok else "failed",
+                                "elapsed_ms": round((time.perf_counter() - st_ts) * 1000.0, 2),
+                                "summary": f"[virtual] registers={len(srep['registers'])}, assertions={len(srep['assertions'])}",
+                                "planned_commands": [_plan_svd_command(device, hw, base_dir, backend_name="virtual")],
+                                "artifacts": [art_s],
+                                "details": {"assertions": srep["assertions"]},
+                                "error": None if s_ok else "Virtual SVD register assertion failed",
+                            }
+                        )
+                    except Exception as exc:
+                        stages.append(
+                            {
+                                "name": "svd_read",
+                                "kind": "virtual",
+                                "status": "failed",
+                                "elapsed_ms": round((time.perf_counter() - st_ts) * 1000.0, 2),
+                                "summary": f"[virtual] svd_read error: {exc}",
+                                "planned_commands": [_plan_svd_command(device, hw, base_dir, backend_name="virtual")],
+                                "artifacts": [],
+                                "details": {},
+                                "error": str(exc),
+                            }
+                        )
+
+        return _finalize_and_write_bundle(
+            cfg_path=cfg_path,
+            base_dir=base_dir,
+            ev_dir=ev_dir,
+            project=project,
+            target=target,
+            device=device,
+            dry_run=dry_run,
+            skip_hardware=skip_hardware,
+            confirm_output_safe=confirm_output_safe,
+            started_at=started_at,
+            t_start=t_start,
+            stages=stages,
+            artifacts=artifacts,
+            backend=backend_name,
+            simulation_backend=simulation_backend,
+        )
 
     def _add_skipped_hw(name: str, planned_cmds: list[list[str]], note: str = "") -> None:
         extra = f" ({note})" if note else ""
@@ -1368,4 +1648,5 @@ def run_hil_flow(
         stages=stages,
         artifacts=artifacts,
         backend=backend_name,
+        simulation_backend=simulation_backend,
     )

@@ -1,0 +1,89 @@
+{
+  "project": "esp32s3_velxio_pilot",
+  "target": "esp32",
+  "device": "esp32s3",
+  "virtual_ms": 1500,
+  "allow_missing_image": true,
+  "initial_state": "BOOT",
+  "initial_pins": {
+    "GPIO0": 1,
+    "GPIO2": 0
+  },
+  "events": [
+    {
+      "type": "uart_tx",
+      "uart": 0,
+      "virtual_ms": 20,
+      "text": "[BOOT] ESP32-S3 BOOT_OK"
+    },
+    {
+      "type": "state_change",
+      "state": "SAFETY_READY",
+      "virtual_ms": 60,
+      "reason": "init_done"
+    },
+    {
+      "type": "uart_tx",
+      "uart": 0,
+      "virtual_ms": 65,
+      "text": "[FSM] SAFETY BOOT -> SAFETY_READY"
+    }
+  ],
+  "rules": [
+    {
+      "name": "button_trip",
+      "when": {
+        "cmd": "set_pin",
+        "pin": "GPIO0",
+        "value": 0
+      },
+      "to_state": "SAFETY_TRIP",
+      "set_pins": {
+        "GPIO2": 1
+      },
+      "emit": [
+        {
+          "type": "uart_tx",
+          "uart": 0,
+          "message": "[FSM] SAFETY SAFETY_READY -> SAFETY_TRIP"
+        }
+      ]
+    }
+  ],
+  "stimuli": [
+    {
+      "at_ms": 250,
+      "cmd": "set_pin",
+      "pin": "GPIO0",
+      "value": 0
+    }
+  ],
+  "velxio": {
+    "board": "esp32s3",
+    "sensors": [],
+    "wifi_enabled": false
+  },
+  "assertions": {
+    "required_log_patterns": [
+      "BOOT_OK",
+      "\\[FSM\\] SAFETY"
+    ],
+    "forbidden_log_patterns": [
+      "Guru Meditation Error",
+      "Task watchdog got triggered",
+      "Stack canary watchpoint"
+    ],
+    "expect_gpio": [
+      {
+        "pin": "GPIO2",
+        "state": 1,
+        "at_or_after_ms": 200
+      }
+    ],
+    "expect_states": [
+      "BOOT",
+      "SAFETY_READY",
+      "SAFETY_TRIP"
+    ]
+  }
+}
