@@ -1,7 +1,7 @@
 [project]
 name = "agent-mcu-flow"
-version = "0.7.0"
-description = "AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow engine (STM32, ESP32, MSPM0, CH32V): declarative CubeMX CLI, zero-dep CMSIS-SVD/clock/HardFault engine, 6-backend HIL switch, firmware CI generator (init-ci), ELF32/stack/DMA gate, host C FSM tests, and 29-tool stdio MCP server."
+version = "0.8.0"
+description = "AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow engine (STM32, ESP32, MSPM0, CH32V): declarative CubeMX CLI, zero-dep CMSIS-SVD/clock/HardFault engine, 6-backend HIL switch, firmware CI generator (init-ci), ELF32/.map build-to-build footprint & stack diff (elf-diff), mechanical pin-contract codegen (pin-codegen), host C FSM tests, and 31-tool stdio MCP server."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"

@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.7."""
+"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.8."""
 from __future__ import annotations
 
 import argparse
@@ -16,6 +16,7 @@ from agent_mcu_flow.ci_gen import (
 )
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
 from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
+from agent_mcu_flow.elf_diff import diff_elf_builds, render_elf_diff_markdown
 from agent_mcu_flow.env_detect import detect_environment
 from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
 from agent_mcu_flow.hil_runner import run_hil_flow
@@ -23,7 +24,11 @@ from agent_mcu_flow.host_test import run_host_tests
 from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
 from agent_mcu_flow.mcp_server import serve_stdio
-from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
+from agent_mcu_flow.pin_contract import (
+    audit_pin_contract,
+    codegen_board_pins,
+    generate_board_pins_header,
+)
 from agent_mcu_flow.probe_rs import (
     SUPPORTED_BINARY_FORMATS,
     SUPPORTED_PROTOCOLS,
@@ -203,11 +208,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_sz.add_argument("--json", action="store_true")
 
     p_pin = sub.add_parser("pin-audit", help="Bidirectionally audit firmware pin macros/.ioc against hardware truth")
-    p_pin.add_argument("truth", type=Path, help="Path to hardware_spec.json, .enet, or flat pinmap JSON")
+    p_pin.add_argument("truth", type=Path, help="Path to hardware_spec.json, .enet, .ioc, or flat pinmap JSON")
     p_pin.add_argument("firmware", type=Path, help="Path to firmware directory, header, or .ioc")
     p_pin.add_argument("--strict-missing", action="store_true")
     p_pin.add_argument("--emit-header", type=Path, help="Optional path to write canonical board_pins.h")
     p_pin.add_argument("--json", action="store_true")
+
+    p_pcg = sub.add_parser(
+        "pin-codegen",
+        help="Generate verified board_pins.h + BOARD_PINS_SPEC_SHA256 + static conflict report from hardware_spec.json, .enet, or .ioc",
+    )
+    p_pcg.add_argument("truth", type=Path, help="Path to hardware_spec.json, .enet, .ioc, or flat pinmap JSON")
+    p_pcg.add_argument("--out", type=Path, help="Output path for generated board_pins.h (required for --check)")
+    p_pcg.add_argument("--check", action="store_true", help="Verify committed board_pins.h matches hardware truth without modifying disk")
+    p_pcg.add_argument("--dry-run", action="store_true", help="Return header content and conflict report without writing")
+    p_pcg.add_argument("--allow-reserved", action="store_true", help="Downgrade reserved SWD/clock/reset pin conflicts to warnings")
+    p_pcg.add_argument("--ignore-conflicts", action="store_true", help="Emit header even if static pin conflicts are detected")
+    p_pcg.add_argument("--out-report", type=Path, help="Optional JSON conflict/provenance report output path")
+    p_pcg.add_argument("--json", action="store_true")
+
+    p_ed = sub.add_parser(
+        "elf-diff",
+        help="Compare two firmware builds (ELF32/.map + -fstack-usage dirs) for Flash/RAM/per-symbol & stack regressions",
+    )
+    p_ed.add_argument("--base-elf", type=Path, help="Baseline ELF32 firmware image")
+    p_ed.add_argument("--head-elf", type=Path, help="Candidate/head ELF32 firmware image")
+    p_ed.add_argument("--base-map", type=Path, help="Baseline GNU ld or Keil armlink .map file")
+    p_ed.add_argument("--head-map", type=Path, help="Candidate/head GNU ld or Keil armlink .map file")
+    p_ed.add_argument("--base-build-dir", type=Path, help="Baseline build directory containing GCC *.su stack files")
+    p_ed.add_argument("--head-build-dir", type=Path, help="Candidate/head build directory containing GCC *.su stack files")
+    p_ed.add_argument("--max-flash-delta-bytes", type=int, help="Fail CI if Flash grows by more than N bytes")
+    p_ed.add_argument("--max-ram-delta-bytes", type=int, help="Fail CI if RAM grows by more than N bytes")
+    p_ed.add_argument("--max-stack-delta-bytes", type=int, help="Fail CI if any function stack grows by more than N bytes")
+    p_ed.add_argument("--max-symbol-delta-bytes", type=int, help="Fail CI if any single symbol grows by more than N bytes")
+    p_ed.add_argument("--max-func-stack-bytes", type=int, help="Fail CI if any function in head exceeds N stack bytes")
+    p_ed.add_argument("--allow-new-dynamic-stack", action="store_true", help="Do not fail when a new dynamic-stack function is introduced")
+    p_ed.add_argument("--top-n", type=int, default=15, help="Number of top symbol/stack deltas to report (default: 15)")
+    p_ed.add_argument("--out-md", type=Path, help="Optional Markdown summary report output path")
+    p_ed.add_argument("--json", action="store_true")
 
     p_bs = sub.add_parser("build-sync", help="Synchronize single-source build_sources.json with Keil5 .uvprojx and CMake")
     p_bs.add_argument("app_dir", nargs="?", type=Path, default=Path("app"))
@@ -508,6 +546,41 @@ def main(argv: list[str] | None = None) -> int:
             if args.emit_header:
                 generate_board_pins_header(args.truth, out_path=args.emit_header)
             rep = audit_pin_contract(args.truth, args.firmware, strict_missing=args.strict_missing)
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "pin-codegen":
+            rep = codegen_board_pins(
+                args.truth,
+                out_path=args.out,
+                check_only=args.check,
+                dry_run=args.dry_run,
+                allow_reserved=args.allow_reserved,
+                fail_on_conflict=not args.ignore_conflicts,
+                out_report=args.out_report,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
+        if args.cmd == "elf-diff":
+            rep = diff_elf_builds(
+                base_elf=args.base_elf,
+                head_elf=args.head_elf,
+                base_map=args.base_map,
+                head_map=args.head_map,
+                base_build_dir=args.base_build_dir,
+                head_build_dir=args.head_build_dir,
+                max_flash_delta_bytes=args.max_flash_delta_bytes,
+                max_ram_delta_bytes=args.max_ram_delta_bytes,
+                max_stack_delta_bytes=args.max_stack_delta_bytes,
+                max_symbol_delta_bytes=args.max_symbol_delta_bytes,
+                max_func_stack_bytes=args.max_func_stack_bytes,
+                forbid_new_dynamic_stack=not args.allow_new_dynamic_stack,
+                top_n=args.top_n,
+            )
+            if args.out_md:
+                md = render_elf_diff_markdown(rep)
+                args.out_md.parent.mkdir(parents=True, exist_ok=True)
+                args.out_md.write_text(md, encoding="utf-8", newline="\n")
+                rep["out_md"] = str(args.out_md.resolve())
             _emit(rep, True)
             return 0 if rep["passed"] else 2
         if args.cmd == "build-sync":

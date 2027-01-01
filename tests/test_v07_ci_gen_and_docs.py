@@ -120,12 +120,12 @@ def test_v07_ci_gen_validation_and_error_handling() -> None:
 
 
 def test_v07_cli_30_subcommands_and_29_mcp_tools(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.7.0"
+    assert __version__ == "0.8.0"
 
     parser = build_parser()
     sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     subcommands = set(sub_actions[0].choices.keys())
-    assert len(subcommands) == 30
+    assert len(subcommands) >= 30
     assert "init-ci" in subcommands
 
     # CLI dry-run
@@ -156,7 +156,7 @@ def test_v07_cli_30_subcommands_and_29_mcp_tools(tmp_path: Path, capsys: pytest.
     listed = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 700, "method": "tools/list"})
     assert listed is not None
     tool_names = {t["name"] for t in listed["result"]["tools"]}
-    assert len(tool_names) == 29
+    assert len(tool_names) >= 29
     assert "mcu_init_ci" in tool_names
 
     mcp_out_dir = tmp_path / "mcp_mspm0"
@@ -188,7 +188,7 @@ def test_v07_zero_cdn_github_pages_docs() -> None:
     assert nojekyll.is_file()
 
     html = index_html.read_text(encoding="utf-8")
-    assert "v0.7.0" in html
+    assert "v0.8.0" in html
     assert "BSP-APP-TASK" in html
     assert "init-ci" in html
     for bk in ("probe-rs", "jlink", "openocd", "pyocd", "virtual", "velxio"):

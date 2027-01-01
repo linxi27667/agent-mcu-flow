@@ -24,11 +24,14 @@ SKIP_DIRS = {
 _STM32_PIN_RE = re.compile(r"^P([A-K])(\d{1,2})\b", re.IGNORECASE)
 _ESP_PIN_RE = re.compile(r"^(?:GPIO|IO)(\d{1,2})\b", re.IGNORECASE)
 _RESERVED_SIGNAL_RE = re.compile(
-    r"(SWDIO|SWCLK|JTMS|JTCK|RCC_OSC_IN|RCC_OSC_OUT|HSE_IN|HSE_OUT|OSC_IN|OSC_OUT|\bNRST\b|\bRESET\b)",
+    r"(SWDIO|SWCLK|JTMS|JTCK|SYS_JTMS|SYS_JTCK|RCC_OSC_IN|RCC_OSC_OUT|HSE_IN|HSE_OUT|OSC_IN|OSC_OUT|\bNRST\b|\bRESET\b)",
     re.IGNORECASE,
 )
+_STM32_SWD_PINS = {"PA13", "PA14"}
 _POWER_NETS = {"GND", "AGND", "DGND", "PGND", "VCC", "VDD", "VDD3V3", "VCC3V3", "VDDA_3V3", "VBAT", "VSSA", "VSS"}
 _MCU_KEYWORDS = ("STM32", "ESP32", "GD32", "CH32V", "MSPM0", "NRF52", "RP2040")
+_IOC_PIN_PROP_RE = re.compile(r"^(P[A-K]\d{1,2})(?:-[A-Za-z0-9_]+)?\.(Signal|GPIO_Label|Mode|Locked)=(.*)$")
+_BOARD_SHA_RE = re.compile(r'^\s*#define\s+BOARD_PINS_SPEC_SHA256\s+"([0-9a-fA-F]+)"', re.MULTILINE)
 
 
 def canonicalize_pin_label(name: str) -> str:
@@ -87,37 +90,110 @@ def _extract_truth_from_enet(data: dict[str, Any]) -> tuple[str, dict[str, dict[
     return mcu_mpn, pins
 
 
+def _extract_truth_from_ioc(text: str) -> tuple[str, dict[str, dict[str, str]], list[dict[str, Any]]]:
+    mcu = ""
+    pin_props: dict[str, dict[str, str]] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("Mcu.UserName="):
+            mcu = line.split("=", 1)[1].strip()
+            continue
+        if line.startswith("Mcu.Name=") and not mcu:
+            mcu = line.split("=", 1)[1].strip()
+            continue
+        m = _IOC_PIN_PROP_RE.match(line)
+        if m:
+            pcode = _normalize_pin_code(m.group(1))
+            if not pcode:
+                continue
+            pin_props.setdefault(pcode, {})[m.group(2)] = m.group(3).strip()
+
+    pins: dict[str, dict[str, str]] = {}
+    raw_entries: list[dict[str, Any]] = []
+    for pcode in sorted(pin_props):
+        props = pin_props[pcode]
+        signal = props.get("Signal", "")
+        label = props.get("GPIO_Label") or signal or pcode
+        if not signal and not props.get("GPIO_Label"):
+            continue
+        rec = {
+            "pin": pcode,
+            "raw_pin": pcode,
+            "label": label,
+            "canonical_label": canonicalize_pin_label(label),
+            "signal": signal,
+            "net": label,
+        }
+        pins[pcode] = {k: v for k, v in rec.items() if k != "raw_pin"}
+        raw_entries.append(rec)
+    return mcu, pins, raw_entries
+
+
 def load_hardware_pin_truth(path: str | Path) -> dict[str, Any]:
-    """Load hardware pin truth from hardware_spec.json, .enet netlist, or flat pinmap JSON."""
+    """Load hardware pin truth from hardware_spec.json, .enet netlist, .ioc, or flat pinmap JSON."""
     p = Path(path).resolve()
     if not p.is_file():
         raise FileNotFoundError(f"Hardware truth file not found: {path}")
 
     raw_bytes = p.read_bytes()
     sha256 = hashlib.sha256(raw_bytes).hexdigest()
+
+    if p.suffix.lower() == ".ioc":
+        text = raw_bytes.decode("utf-8-sig", errors="replace")
+        mcu, pins, raw_entries = _extract_truth_from_ioc(text)
+        return {
+            "source": str(p),
+            "source_kind": "cubemx_ioc",
+            "mcu": mcu,
+            "sha256": sha256,
+            "pins": pins,
+            "raw_entries": raw_entries,
+        }
+
     data = json.loads(raw_bytes.decode("utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError(f"Expected JSON object in hardware truth: {p}")
 
     mcu = str(data.get("mcu") or "")
     pins: dict[str, dict[str, str]] = {}
+    raw_entries: list[dict[str, Any]] = []
+    source_kind = "hardware_spec"
 
     if isinstance(data.get("components"), dict):
+        source_kind = "enet"
         enet_mcu, pins = _extract_truth_from_enet(data)
         if not mcu:
             mcu = enet_mcu
+        for pcode, item in sorted(pins.items()):
+            raw_entries.append({**item, "raw_pin": pcode})
     elif isinstance(data.get("pins"), list):
-        for entry in data["pins"]:
+        source_kind = "hardware_spec"
+        for idx, entry in enumerate(data["pins"]):
             if not isinstance(entry, dict):
                 continue
-            pcode = _normalize_pin_code(str(entry.get("pin") or entry.get("gpio") or ""))
+            raw_pin = str(entry.get("pin") or entry.get("gpio") or "").strip()
+            pcode = _normalize_pin_code(raw_pin)
             if not pcode and entry.get("gpio") is not None:
-                pcode = f"GPIO{int(entry['gpio'])}"
-            if not pcode:
-                continue
-            label = str(entry.get("label") or entry.get("net") or entry.get("name") or entry.get("signal") or pcode).strip()
+                try:
+                    pcode = f"GPIO{int(entry['gpio'])}"
+                except (TypeError, ValueError):
+                    pcode = None
+            label = str(entry.get("label") or entry.get("net") or entry.get("name") or entry.get("signal") or raw_pin).strip()
             signal = str(entry.get("signal") or entry.get("bus") or "").strip()
             net = str(entry.get("net") or label).strip()
+            raw_entries.append({
+                "index": idx,
+                "raw_pin": raw_pin,
+                "pin": pcode,
+                "label": label,
+                "canonical_label": canonicalize_pin_label(label) if label else "",
+                "signal": signal,
+                "net": net,
+            })
+            if not pcode:
+                continue
             pins[pcode] = {
                 "pin": pcode,
                 "label": label,
@@ -126,11 +202,21 @@ def load_hardware_pin_truth(path: str | Path) -> dict[str, Any]:
                 "net": net,
             }
     elif isinstance(data.get("pins"), dict):
+        source_kind = "pinmap_dict"
         for k, v in data["pins"].items():
-            pcode = _normalize_pin_code(str(k))
-            if not pcode or not v:
+            raw_pin = str(k).strip()
+            pcode = _normalize_pin_code(raw_pin)
+            label = str(v).strip() if v else ""
+            raw_entries.append({
+                "raw_pin": raw_pin,
+                "pin": pcode,
+                "label": label,
+                "canonical_label": canonicalize_pin_label(label) if label else "",
+                "signal": label,
+                "net": label,
+            })
+            if not pcode or not label:
                 continue
-            label = str(v).strip()
             pins[pcode] = {
                 "pin": pcode,
                 "label": label,
@@ -139,23 +225,28 @@ def load_hardware_pin_truth(path: str | Path) -> dict[str, Any]:
                 "net": label,
             }
     else:
+        source_kind = "pinmap_flat"
         for k, v in data.items():
             pcode = _normalize_pin_code(str(k))
             if pcode and isinstance(v, str) and v.strip():
                 label = v.strip()
-                pins[pcode] = {
+                item = {
                     "pin": pcode,
                     "label": label,
                     "canonical_label": canonicalize_pin_label(label),
                     "signal": label,
                     "net": label,
                 }
+                pins[pcode] = item
+                raw_entries.append({**item, "raw_pin": str(k)})
 
     return {
         "source": str(p),
+        "source_kind": source_kind,
         "mcu": mcu,
         "sha256": sha256,
         "pins": pins,
+        "raw_entries": raw_entries,
     }
 
 
@@ -458,7 +549,7 @@ def generate_board_pins_header(
     *,
     out_path: str | Path | None = None,
 ) -> str:
-    """Generate a C11 board_pins.h header with SHA-256 provenance from hardware_spec.json or .enet."""
+    """Generate a C11 board_pins.h header with SHA-256 provenance from hardware_spec.json, .enet, or .ioc."""
     if isinstance(spec_path_or_dict, dict):
         raw_bytes = json.dumps(spec_path_or_dict, sort_keys=True, ensure_ascii=False).encode("utf-8")
         sha256 = hashlib.sha256(raw_bytes).hexdigest()
@@ -489,6 +580,7 @@ def generate_board_pins_header(
         "",
         f'#define BOARD_PINS_MCU_NAME      "{mcu}"',
         f'#define BOARD_PINS_SPEC_SHA256   "{sha256}"',
+        f"#define BOARD_PINS_COUNT         ({len(pins_dict)}U)",
         "",
     ]
 
@@ -518,3 +610,186 @@ def generate_board_pins_header(
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(content, encoding="utf-8", newline="\n")
     return content
+
+
+def analyze_pin_spec_conflicts(
+    truth: dict[str, Any],
+    *,
+    allow_reserved: bool = False,
+) -> dict[str, Any]:
+    """Run static conflict detection on hardware pin truth prior to C header code generation."""
+    mcu = str(truth.get("mcu") or "").upper()
+    raw_entries: list[dict[str, Any]] = list(truth.get("raw_entries") or [])
+    if not raw_entries:
+        raw_entries = [{**item, "raw_pin": pcode} for pcode, item in sorted((truth.get("pins") or {}).items())]
+
+    conflicts: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    pin_occurrences: dict[str, list[dict[str, Any]]] = {}
+    label_to_pins: dict[str, set[str]] = {}
+
+    for entry in raw_entries:
+        pcode = entry.get("pin")
+        raw_pin = str(entry.get("raw_pin") or "")
+        label = str(entry.get("label") or "")
+        clbl = str(entry.get("canonical_label") or "")
+        signal = str(entry.get("signal") or "")
+
+        if not pcode:
+            conflicts.append({
+                "code": "CONFLICT_INVALID_PIN",
+                "level": "E",
+                "pin": raw_pin,
+                "label": label,
+                "message": f"Unparseable or unsupported physical pin '{raw_pin}' for signal '{label}'",
+            })
+            continue
+
+        pin_occurrences.setdefault(pcode, []).append(entry)
+        if clbl:
+            label_to_pins.setdefault(clbl, set()).add(pcode)
+
+        # Check reserved SWD / clock / reset pins repurposed to user signals
+        is_stm32_swd_pin = mcu.startswith("STM32") and pcode in _STM32_SWD_PINS
+        is_explicit_reserved = _is_reserved_truth_pin(entry)
+        label_declares_reserved = bool(_RESERVED_SIGNAL_RE.search(f"{label} {signal}"))
+
+        if is_stm32_swd_pin and not label_declares_reserved:
+            issue = {
+                "code": "CONFLICT_RESERVED_PIN",
+                "level": "W" if allow_reserved else "E",
+                "pin": pcode,
+                "label": label,
+                "signal": signal,
+                "message": (
+                    f"Pin {pcode} on {mcu} is a reserved SWD debug pin (SWDIO/SWCLK), "
+                    f"reassigned to '{label}' ({signal or 'GPIO'})"
+                ),
+            }
+            (warnings if allow_reserved else conflicts).append(issue)
+        elif is_explicit_reserved and not _RESERVED_SIGNAL_RE.search(clbl):
+            issue = {
+                "code": "CONFLICT_RESERVED_PIN",
+                "level": "W" if allow_reserved else "E",
+                "pin": pcode,
+                "label": label,
+                "signal": signal,
+                "message": f"Reserved signal pin {pcode} ({signal}) mapped to non-reserved user label '{label}'",
+            }
+            (warnings if allow_reserved else conflicts).append(issue)
+
+    for pcode, occs in sorted(pin_occurrences.items()):
+        if len(occs) > 1:
+            labels = [str(o.get("label") or o.get("signal") or "") for o in occs]
+            conflicts.append({
+                "code": "CONFLICT_DUP_PIN",
+                "level": "E",
+                "pin": pcode,
+                "labels": labels,
+                "message": f"Physical pin {pcode} assigned multiple times in hardware truth: {labels}",
+            })
+
+    for clbl, pset in sorted(label_to_pins.items()):
+        if len(pset) > 1:
+            conflicts.append({
+                "code": "CONFLICT_LABEL_COLLISION",
+                "level": "E",
+                "label": clbl,
+                "pins": sorted(pset),
+                "message": f"Canonical macro label 'BOARD_{clbl}' collides across multiple physical pins: {sorted(pset)}",
+            })
+
+    return {
+        "passed": len(conflicts) == 0,
+        "conflict_count": len(conflicts),
+        "warning_count": len(warnings),
+        "conflicts": conflicts,
+        "warnings": warnings,
+    }
+
+
+def _extract_header_sha256(text: str) -> str | None:
+    m = _BOARD_SHA_RE.search(text)
+    return m.group(1) if m else None
+
+
+def codegen_board_pins(
+    truth_path: str | Path,
+    *,
+    out_path: str | Path | None = None,
+    check_only: bool = False,
+    dry_run: bool = False,
+    allow_reserved: bool = False,
+    fail_on_conflict: bool = True,
+    out_report: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate verified board_pins.h with BOARD_PINS_SPEC_SHA256 + static conflict report (or verify sync via --check)."""
+    truth = load_hardware_pin_truth(truth_path)
+    conflict_rep = analyze_pin_spec_conflicts(truth, allow_reserved=allow_reserved)
+    header_content = generate_board_pins_header(truth_path, out_path=None)
+
+    has_blocking_conflict = fail_on_conflict and not conflict_rep["passed"]
+    in_sync: bool | None = None
+    drift_reason: str | None = None
+    existing_sha256: str | None = None
+    written = False
+
+    resolved_out = Path(out_path).resolve() if out_path is not None else None
+
+    if check_only:
+        if resolved_out is None:
+            raise ValueError("--check requires an output header path (--out)")
+        if not resolved_out.is_file():
+            in_sync = False
+            drift_reason = f"Header file does not exist: {resolved_out}"
+        else:
+            existing_text = resolved_out.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n")
+            existing_sha256 = _extract_header_sha256(existing_text)
+            if existing_text == header_content:
+                in_sync = True
+            elif existing_sha256 != truth["sha256"]:
+                in_sync = False
+                drift_reason = (
+                    f"BOARD_PINS_SPEC_SHA256 drift: header has '{existing_sha256}', "
+                    f"hardware truth has '{truth['sha256']}'"
+                )
+            else:
+                in_sync = False
+                drift_reason = "Header body differs from deterministic generated board_pins.h"
+    elif resolved_out is not None and not dry_run and not has_blocking_conflict:
+        resolved_out.parent.mkdir(parents=True, exist_ok=True)
+        resolved_out.write_text(header_content, encoding="utf-8", newline="\n")
+        written = True
+        in_sync = True
+
+    passed = (not has_blocking_conflict) and (True if not check_only else bool(in_sync))
+
+    report: dict[str, Any] = {
+        "passed": passed,
+        "source": truth["source"],
+        "source_kind": truth.get("source_kind", "hardware_spec"),
+        "mcu": truth["mcu"] or "UNKNOWN",
+        "spec_sha256": truth["sha256"],
+        "pin_count": len(truth["pins"]),
+        "header_path": str(resolved_out) if resolved_out is not None else None,
+        "written": written,
+        "check_only": check_only,
+        "dry_run": dry_run,
+        "in_sync": in_sync,
+        "existing_sha256": existing_sha256,
+        "drift_reason": drift_reason,
+        "conflict_count": conflict_rep["conflict_count"],
+        "warning_count": conflict_rep["warning_count"],
+        "conflicts": conflict_rep["conflicts"],
+        "warnings": conflict_rep["warnings"],
+    }
+    if dry_run or resolved_out is None:
+        report["header_content"] = header_content
+
+    if out_report is not None:
+        rep_p = Path(out_report)
+        rep_p.parent.mkdir(parents=True, exist_ok=True)
+        rep_p.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        report["report_path"] = str(rep_p.resolve())
+
+    return report

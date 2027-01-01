@@ -477,7 +477,7 @@ def test_v06_cli_29_subcommands_28_mcp_tools_and_diagnostics(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert __version__ == "0.7.0"
+    assert __version__ == "0.8.0"
 
     # Polished probe-rs diagnostics + env_detect virtual_hil status
     monkeypatch.setattr(probe_rs, "find_probe_rs", lambda explicit=None: None)

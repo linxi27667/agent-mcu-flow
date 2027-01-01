@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>agent-mcu-flow v0.7.0 · AI-Native Multi-MCU &amp; 6-Backend HIL Verification Platform</title>
+<title>agent-mcu-flow v0.8.0 · AI-Native Multi-MCU &amp; 6-Backend HIL Verification Platform</title>
 <style>
 :root {
   --bg: #F6F5F0;
@@ -235,18 +235,19 @@ footer {
     <div class="brand">
       <span class="brand-mark">MCU</span>
       <span class="brand-name">agent-mcu-flow</span>
-      <span class="ver-chip">v0.7.0</span>
+      <span class="ver-chip">v0.8.0</span>
     </div>
     <nav class="nav-links" aria-label="Primary navigation">
       <a href="#hil-matrix">6-Backend HIL</a>
       <a href="#svd-fault">SVD &amp; HardFault</a>
       <a href="#arch-gate">BSP-APP-TASK</a>
+      <a href="#elf-pin-v08">v0.8 Diff &amp; Codegen</a>
       <a href="#init-ci">CI Generator</a>
       <a href="#reference">CLI &amp; MCP</a>
     </nav>
     <div class="top-actions">
       <a class="btn" href="https://github.com/linxi27667/agent-mcu-flow">GitHub</a>
-      <a class="btn btn-primary" href="https://github.com/linxi27667/agent-mcu-flow/releases/tag/v0.7.0">Release v0.7.0</a>
+      <a class="btn btn-primary" href="https://github.com/linxi27667/agent-mcu-flow/releases/tag/v0.8.0">Release v0.8.0</a>
     </div>
   </div>
 </header>
@@ -271,11 +272,11 @@ footer {
           <div class="kpi-label">4 silicon + 2 boardless virtual HIL</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-val num">30 CLI</div>
-          <div class="kpi-label">Subcommands incl. <code>init-ci</code></div>
+          <div class="kpi-val num">32 CLI</div>
+          <div class="kpi-label">Subcommands incl. <code>elf-diff</code> &amp; <code>pin-codegen</code></div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-val num">29 MCP</div>
+          <div class="kpi-val num">31 MCP</div>
           <div class="kpi-label">Zero-dep stdio JSON-RPC 2.0 tools</div>
         </div>
         <div class="kpi-card">
@@ -317,11 +318,11 @@ footer {
           <text x="106" y="52" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#0E6B47">ENTRYPOINTS</text>
           <rect x="32" y="70" width="148" height="54" rx="6" fill="#FFFFFF" stroke="#0E6B47" stroke-width="1.5"/>
           <text x="106" y="93" text-anchor="middle" font-size="13" font-weight="700" fill="#141517">agent-mcu CLI</text>
-          <text x="106" y="112" text-anchor="middle" font-family="monospace" font-size="11" fill="#666B75">30 subcommands</text>
+          <text x="106" y="112" text-anchor="middle" font-family="monospace" font-size="11" fill="#666B75">32 subcommands</text>
 
           <rect x="32" y="140" width="148" height="54" rx="6" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
           <text x="106" y="163" text-anchor="middle" font-size="13" font-weight="700" fill="#141517">Stdio MCP Server</text>
-          <text x="106" y="182" text-anchor="middle" font-family="monospace" font-size="11" fill="#666B75">29 JSON-RPC tools</text>
+          <text x="106" y="182" text-anchor="middle" font-family="monospace" font-size="11" fill="#666B75">31 JSON-RPC tools</text>
 
           <rect x="32" y="210" width="148" height="54" rx="6" fill="#FAF3E8" stroke="#9A5B13" stroke-width="1.5"/>
           <text x="106" y="233" text-anchor="middle" font-size="13" font-weight="700" fill="#141517">init-ci Workflows</text>
@@ -334,13 +335,13 @@ footer {
           <rect x="236" y="26" width="224" height="254" rx="8" fill="#F9F8F4" stroke="#C9C5B8"/>
           <text x="348" y="52" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#0E6B47">SHIFT-LEFT STATIC GATES</text>
           <rect x="252" y="68" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
-          <text x="348" y="88" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">pin-audit · esp-pin-audit</text>
+          <text x="348" y="88" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">pin-audit · pin-codegen</text>
           <rect x="252" y="108" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
           <text x="348" y="128" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">ioc-audit · repo-hygiene</text>
           <rect x="252" y="148" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
           <text x="348" y="168" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">arch-check (BSP-APP-TASK)</text>
           <rect x="252" y="188" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
-          <text x="348" y="208" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">rtos-audit · size-gate (DMA)</text>
+          <text x="348" y="208" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">size-gate · elf-diff (Stack)</text>
           <rect x="252" y="228" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
           <text x="348" y="248" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">host-test (C11 FSM/Ring)</text>
 
@@ -638,12 +639,49 @@ footer {
     </div>
   </section>
 
+  <!-- Section 3.5: New in v0.8.0 ELF Footprint/Stack Diff & Mechanical Pin Codegen -->
+  <section id="elf-pin-v08">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">04 · New in v0.8.0</div>
+          <h2 class="sec-title">ELF32/Map Regression Diff (<code>elf-diff</code>) &amp; Hardware Pin Codegen (<code>pin-codegen</code>)</h2>
+          <p class="sec-desc">
+            Catch Flash/RAM/per-symbol bloat and per-function <code>-fstack-usage</code> stack regressions before merge,
+            and keep C11 <code>board_pins.h</code> mechanically SHA-256 locked to <code>agent-eda-flow</code> <code>hardware_spec.json</code>, <code>.enet</code>, or CubeMX <code>.ioc</code>.
+          </p>
+        </div>
+      </div>
+
+      <div class="card-grid">
+        <div class="card">
+          <h3><span class="tag tag-green">elf-diff</span> Build-to-Build Footprint &amp; Stack Gate</h3>
+          <p>Zero-dependency ELF32 <code>SHT_SYMTAB</code> + GNU ld / Keil <code>.map</code> + <code>*.su</code> stack diff with CI byte budgets and PR Markdown report.</p>
+          <pre class="code-block"><button class="copy-btn" data-copy="agent-mcu elf-diff --base-elf build_base/fw.elf --head-elf build_head/fw.elf --base-build-dir build_base --head-build-dir build_head --max-flash-delta-bytes 2048 --max-ram-delta-bytes 512 --max-stack-delta-bytes 64 --out-md diff_report.md --json" type="button">Copy</button>agent-mcu elf-diff \
+  --base-elf build_base/fw.elf --head-elf build_head/fw.elf \
+  --base-build-dir build_base --head-build-dir build_head \
+  --max-flash-delta-bytes 2048 --max-ram-delta-bytes 512 \
+  --max-stack-delta-bytes 64 --out-md diff_report.md --json</pre>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-copper">pin-codegen</span> Mechanical <code>board_pins.h</code> Lock</h3>
+          <p>Generates <code>board_pins.h</code> with <code>BOARD_PINS_SPEC_SHA256</code> from <code>hardware_spec.json</code>, <code>.enet</code>, or <code>.ioc</code>, flags duplicate/SWD pin conflicts, and verifies drift via <code>--check</code>.</p>
+          <pre class="code-block"><button class="copy-btn" data-copy="agent-mcu pin-codegen docs/hardware_spec.json --out app/user/config/board_pins.h --json" type="button">Copy</button>agent-mcu pin-codegen docs/hardware_spec.json \
+  --out app/user/config/board_pins.h --json
+# CI drift guard (fails on SHA-256 or pin mismatch):
+agent-mcu pin-codegen docs/hardware_spec.json \
+  --out app/user/config/board_pins.h --check --json</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Section 4: Interactive Firmware CI Generator -->
   <section id="init-ci">
     <div class="container">
       <div class="sec-head">
         <div>
-          <div class="sec-kicker">04 · New in v0.7.0</div>
+          <div class="sec-kicker">05 · Firmware CI Bootstrap</div>
           <h2 class="sec-title">Turnkey Firmware CI &amp; Local Gate Bootstrap (<code>init-ci</code>)</h2>
           <p class="sec-desc">
             Generate ready-to-run GitHub Actions workflows, literal-tab Makefiles, and Justfiles tailored to STM32, ESP32, MSPM0, or CH32V in one CLI or MCP call.
@@ -670,16 +708,16 @@ footer {
     <div class="container">
       <div class="sec-head">
         <div>
-          <div class="sec-kicker">05 · Complete Command &amp; Tool Surface</div>
-          <h2 class="sec-title">CLI (30 Subcommands) &amp; MCP (29 Tools) Reference</h2>
+          <div class="sec-kicker">06 · Complete Command &amp; Tool Surface</div>
+          <h2 class="sec-title">CLI (32 Subcommands) &amp; MCP (31 Tools) Reference</h2>
           <p class="sec-desc">Filter by command name, MCP tool identifier, or workflow category.</p>
         </div>
       </div>
 
       <div class="search-row">
-        <input class="search-input" id="ref-search" type="search" placeholder="Filter CLI / MCP (e.g. init-ci, rtos, probe-rs, virtual, svd)..." aria-label="Filter CLI and MCP tools">
+        <input class="search-input" id="ref-search" type="search" placeholder="Filter CLI / MCP (e.g. elf-diff, pin-codegen, init-ci, rtos, probe-rs, virtual, svd)..." aria-label="Filter CLI and MCP tools">
         <div class="pill-bar" id="ref-cats">
-          <button class="pill active" data-cat="all" type="button">All (30)</button>
+          <button class="pill active" data-cat="all" type="button">All (32)</button>
           <button class="pill" data-cat="ci" type="button">CI &amp; Scaffold</button>
           <button class="pill" data-cat="gate" type="button">Static Gates</button>
           <button class="pill" data-cat="svd" type="button">SVD &amp; Fault</button>
@@ -707,7 +745,7 @@ footer {
 
 <footer>
   <div class="container footer-inner">
-    <span><strong>agent-mcu-flow v0.7.0</strong> · Zero-CDN Offline Docs · MIT License</span>
+    <span><strong>agent-mcu-flow v0.8.0</strong> · Zero-CDN Offline Docs · MIT License</span>
     <span>Part of the <code>agent-*</code> Embedded Suite · <a href="https://github.com/linxi27667/agent-eda-flow">agent-eda-flow</a> · <a href="https://github.com/linxi27667/Pyqt_Rtt_Viewer">Pyqt_Rtt_Viewer</a></span>
   </div>
 </footer>
@@ -787,8 +825,10 @@ footer {
   });
   renderCi("stm32");
 
-  // 4. Complete 30 CLI + 29 MCP Reference Data
+  // 4. Complete 32 CLI + 31 MCP Reference Data
   var COMMANDS = [
+    { cli: "elf-diff", mcp: "mcu_elf_diff", cat: "gate", desc: "Build-to-build ELF32/.map Flash/RAM/per-symbol delta & -fstack-usage regression gate" },
+    { cli: "pin-codegen", mcp: "mcu_pin_codegen", cat: "gate", desc: "Generate verified board_pins.h + BOARD_PINS_SPEC_SHA256 + static conflict report from spec/.enet/.ioc" },
     { cli: "init-ci", mcp: "mcu_init_ci", cat: "ci", desc: "Generate GitHub Actions, Makefile & Justfile verification gates (STM32/ESP32/MSPM0/CH32V)" },
     { cli: "scaffold", mcp: "mcu_scaffold", cat: "ci", desc: "Scaffold standardized 5-track multi-MCU firmware projects" },
     { cli: "build-sync", mcp: "mcu_build_sync", cat: "ci", desc: "Sync single-source build_sources.json to Keil5 .uvprojx and CMake" },

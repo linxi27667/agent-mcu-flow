@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 30 subcommands) + **29-tool** stdio MCP server (`agent-mcu mcp`), turnkey firmware CI & local verification gate bootstrap (`init-ci` for GitHub Actions / Makefile / Justfile), unified backend switching (`probe-rs | jlink | openocd | pyocd | virtual | velxio`), boardless deterministic virtual HIL simulator + optional external Velxio bridge (`virtual-hil`, `velxio-probe`), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` + FreeRTOS C/header static auditor (`ioc-audit`, `rtos-audit`), raw + `Pyqt_Rtt_Viewer v2.2` JSONL RTT bridge (`rtt-audit`), ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
+**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 32 subcommands) + **31-tool** stdio MCP server (`agent-mcu mcp`), build-to-build ELF32/.map footprint & `-fstack-usage` regression diff (`elf-diff`), mechanical hardware-to-firmware `board_pins.h` codegen & SHA-256 drift gate (`pin-codegen`), turnkey firmware CI & local verification gate bootstrap (`init-ci` for GitHub Actions / Makefile / Justfile), unified backend switching (`probe-rs | jlink | openocd | pyocd | virtual | velxio`), boardless deterministic virtual HIL simulator + optional external Velxio bridge (`virtual-hil`, `velxio-probe`), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` + FreeRTOS C/header static auditor (`ioc-audit`, `rtos-audit`), raw + `Pyqt_Rtt_Viewer v2.3` JSONL RTT bridge (`rtt-audit`), ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
 
 > **Interactive Docs & 6-Backend HIL Matrix**: [linxi27667.github.io/agent-mcu-flow](https://linxi27667.github.io/agent-mcu-flow/) (zero-CDN offline HTML5+SVG)
 
@@ -25,7 +25,7 @@ Instead of fragmenting MCU support across diverging Git branches, `agent-mcu-flo
 
 ```text
 agent-mcu-flow/
-├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI 30 cmds, 29-tool MCP, init-ci, probe-rs + virtual/velxio HIL, Pin Contract, Dual-Build Sync, Hygiene, RTOS/RTT Audit, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
+├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI 32 cmds, 31-tool MCP, elf-diff, pin-codegen, init-ci, probe-rs + virtual/velxio HIL, Pin Contract, Dual-Build Sync, Hygiene, RTOS/RTT Audit, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
 ├── targets/                     # Pluggable MCU packs (add a new chip = add 1 folder, zero merge conflicts)
 │   ├── stm32/                   # 5 Golden CubeMX .ioc clock bases (F1/F4/G4/H7) + UM1718 CLI + J-Link/SVD
 │   ├── esp32/                   # ESP32/S2/S3/C3/C6/P4 anti-bricking pinmap audit + Guru Meditation decoder + ESP-IDF scripts
@@ -43,9 +43,12 @@ agent-mcu-flow/
 
 ---
 
-## Core Capabilities (`v0.7.0`)
+## Core Capabilities (`v0.8.0`)
 
-1. **Bidirectional EDA-to-MCU Pin Contract & Industrial CubeMX Audits**:
+1. **Build-to-Build ELF32/.map Footprint & Stack Regression Diff + Mechanical Pin Codegen (`v0.8.0`)**:
+   - `agent-mcu elf-diff --base-elf <base.elf> --head-elf <head.elf> [--base-build-dir <dir> --head-build-dir <dir>]`: Zero-dependency ELF32 `SHT_SYMTAB` + GNU ld / Keil armlink `.map` + GCC `-fstack-usage` (`*.su`) regression engine comparing total Flash/RAM/section deltas, top grown/shrunk/added/removed symbols, and per-function stack regressions. Fails CI (`DIFF_FLASH001` / `DIFF_RAM001` / `DIFF_SYM001` / `DIFF_STACK001..003`) when deltas exceed budgets and renders PR-ready Markdown via `--out-md`. Also exposed via MCP `mcu_elf_diff`.
+   - `agent-mcu pin-codegen <hardware_spec.json|.enet|.ioc> --out <board_pins.h> [--check]`: Mechanically generates deterministic C11 `board_pins.h` stamped with `BOARD_PINS_SPEC_SHA256` & `BOARD_PINS_COUNT` while running static pin conflict analysis (`CONFLICT_DUP_PIN`, `CONFLICT_RESERVED_PIN` including STM32 `PA13`/`PA14` SWD guards, `CONFLICT_LABEL_COLLISION`, `CONFLICT_INVALID_PIN`). Pass `--check` in CI to fail on any SHA-256 or body drift against hardware truth. Also exposed via MCP `mcu_pin_codegen`.
+2. **Bidirectional EDA-to-MCU Pin Contract & Industrial CubeMX Audits**:
    - `agent-mcu pin-audit <hardware_spec.json|.enet> <firmware_dir>`: Detects post-revision pin drift (`PIN_DRIFT`), duplicate pin bindings (`PIN_DUP`), signal conflicts (`PIN_SIGNAL_CONFLICT`), and reserved-pin misuse (`PIN_RESERVED`) across `board_pins.h`, `board_config.h`, CubeMX `main.h`, and `.ioc`, and emits canonical `board_pins.h` with SHA-256 provenance.
    - `agent-mcu ioc-audit`: Normalizes signal aliases (`ADCx_IN0` ↔ `ADC1_IN0`), detects DMA stream collisions (`DMA001`), checks FreeRTOS NVIC priorities against `configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY` (`NVIC001`), audits stack/malloc hooks (`RTOS001`), HAL timebase conflicts (`RTOS002`), and `ProjectManager.UnderRoot` (`IOC001`).
    - Golden CubeMX clock bases (`targets/stm32/base-ioc/` for F103 / F407 / G431 / H743) + `agent-mcu cubemx-apply` (`.ioc.bak` auto-rollback, `KO` detection, `MXTmpFiles` cleanup, semantic `--diff`).

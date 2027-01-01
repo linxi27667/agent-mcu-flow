@@ -1,4 +1,4 @@
-"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.7 tools."""
+"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.8 tools."""
 from __future__ import annotations
 
 import json
@@ -15,13 +15,18 @@ from agent_mcu_flow.ci_gen import (
 )
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
 from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
+from agent_mcu_flow.elf_diff import diff_elf_builds, render_elf_diff_markdown
 from agent_mcu_flow.env_detect import detect_environment
 from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
 from agent_mcu_flow.hil_runner import run_hil_flow
 from agent_mcu_flow.host_test import run_host_tests
 from agent_mcu_flow.hygiene import check_repo_hygiene
 from agent_mcu_flow.log_analyze import analyze_log
-from agent_mcu_flow.pin_contract import audit_pin_contract, generate_board_pins_header
+from agent_mcu_flow.pin_contract import (
+    audit_pin_contract,
+    codegen_board_pins,
+    generate_board_pins_header,
+)
 from agent_mcu_flow.probe_rs import (
     SUPPORTED_BINARY_FORMATS,
     SUPPORTED_PROTOCOLS,
@@ -525,6 +530,46 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["target"],
         },
     },
+    {
+        "name": "mcu_elf_diff",
+        "description": "Compare two firmware builds (ELF32/.map + GCC -fstack-usage dirs) for Flash/RAM/per-symbol footprint deltas and stack regressions with CI failure budgets.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "base_elf": {"type": "string"},
+                "head_elf": {"type": "string"},
+                "base_map": {"type": "string"},
+                "head_map": {"type": "string"},
+                "base_build_dir": {"type": "string"},
+                "head_build_dir": {"type": "string"},
+                "max_flash_delta_bytes": {"type": "integer"},
+                "max_ram_delta_bytes": {"type": "integer"},
+                "max_stack_delta_bytes": {"type": "integer"},
+                "max_symbol_delta_bytes": {"type": "integer"},
+                "max_func_stack_bytes": {"type": "integer"},
+                "forbid_new_dynamic_stack": {"type": "boolean", "default": True},
+                "top_n": {"type": "integer", "default": 15},
+                "out_md": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "mcu_pin_codegen",
+        "description": "Generate verified C11 board_pins.h (with BOARD_PINS_SPEC_SHA256 provenance) and static pin-conflict report directly from hardware_spec.json, .enet, or CubeMX .ioc (supports check_only drift verification).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "truth_path": {"type": "string"},
+                "out_path": {"type": "string"},
+                "check_only": {"type": "boolean", "default": False},
+                "dry_run": {"type": "boolean", "default": False},
+                "allow_reserved": {"type": "boolean", "default": False},
+                "fail_on_conflict": {"type": "boolean", "default": True},
+                "out_report": {"type": "string"},
+            },
+            "required": ["truth_path"],
+        },
+    },
 ]
 
 
@@ -843,6 +888,38 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             workflow_filename=str(args.get("workflow_filename", "mcu-ci.yml")),
             force=bool(args.get("force", False)),
             dry_run=bool(args.get("dry_run", False)),
+        )
+    if name == "mcu_elf_diff":
+        rep = diff_elf_builds(
+            base_elf=args.get("base_elf"),
+            head_elf=args.get("head_elf"),
+            base_map=args.get("base_map"),
+            head_map=args.get("head_map"),
+            base_build_dir=args.get("base_build_dir"),
+            head_build_dir=args.get("head_build_dir"),
+            max_flash_delta_bytes=args.get("max_flash_delta_bytes"),
+            max_ram_delta_bytes=args.get("max_ram_delta_bytes"),
+            max_stack_delta_bytes=args.get("max_stack_delta_bytes"),
+            max_symbol_delta_bytes=args.get("max_symbol_delta_bytes"),
+            max_func_stack_bytes=args.get("max_func_stack_bytes"),
+            forbid_new_dynamic_stack=bool(args.get("forbid_new_dynamic_stack", True)),
+            top_n=int(args.get("top_n", 15)),
+        )
+        if args.get("out_md"):
+            out_p = Path(args["out_md"])
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(render_elf_diff_markdown(rep), encoding="utf-8", newline="\n")
+            rep["out_md"] = str(out_p.resolve())
+        return rep
+    if name == "mcu_pin_codegen":
+        return codegen_board_pins(
+            args["truth_path"],
+            out_path=args.get("out_path"),
+            check_only=bool(args.get("check_only", False)),
+            dry_run=bool(args.get("dry_run", False)),
+            allow_reserved=bool(args.get("allow_reserved", False)),
+            fail_on_conflict=bool(args.get("fail_on_conflict", True)),
+            out_report=args.get("out_report"),
         )
     raise ValueError(f"Unknown MCP tool: {name}")
 
