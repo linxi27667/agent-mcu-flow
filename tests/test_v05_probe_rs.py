@@ -487,7 +487,7 @@ def test_hil_runner_unified_backend_switching(tmp_path: Path, monkeypatch: pytes
 
 
 def test_v05_cli_27_subcommands_and_26_mcp_tools(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    assert __version__ == "0.6.0"
+    assert __version__ == "0.7.0"
 
     parser = build_parser()
     sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]

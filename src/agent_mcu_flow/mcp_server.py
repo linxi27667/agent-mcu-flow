@@ -1,4 +1,4 @@
-"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.6 tools."""
+"""Zero-dependency stdio JSON-RPC 2.0 MCP Server exposing agent-mcu-flow v0.7 tools."""
 from __future__ import annotations
 
 import json
@@ -8,6 +8,11 @@ from typing import Any
 
 from agent_mcu_flow import __version__
 from agent_mcu_flow.arch_check import run_cppcheck, scan_architecture
+from agent_mcu_flow.ci_gen import (
+    SUPPORTED_CI_FORMATS,
+    SUPPORTED_CI_TARGETS,
+    generate_ci_templates,
+)
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
 from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
 from agent_mcu_flow.env_detect import detect_environment
@@ -484,6 +489,42 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "mcu_init_ci",
+        "description": "Generate GitHub Actions workflow, Makefile, and Justfile firmware verification gates (size-gate, pin-audit, rtos-audit, arch-check, host-test, virtual-hil) for stm32, esp32, mspm0, or ch32v projects.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "enum": list(SUPPORTED_CI_TARGETS)},
+                "out_dir": {"type": "string"},
+                "project_name": {"type": "string", "default": "mcu_firmware"},
+                "mcu": {"type": "string"},
+                "formats": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": list(SUPPORTED_CI_FORMATS)},
+                },
+                "firmware_dir": {"type": "string"},
+                "hardware_spec": {"type": "string"},
+                "build_dir": {"type": "string"},
+                "elf_path": {"type": "string"},
+                "map_path": {"type": "string"},
+                "scenario_path": {"type": "string"},
+                "include_rtos": {"type": "boolean"},
+                "include_virtual_hil": {"type": "boolean", "default": True},
+                "include_bsp_check": {"type": "boolean", "default": True},
+                "include_pin_audit": {"type": "boolean", "default": True},
+                "include_size_gate": {"type": "boolean", "default": True},
+                "max_flash_pct": {"type": "number", "default": 85.0},
+                "max_ram_pct": {"type": "number", "default": 80.0},
+                "max_func_stack": {"type": "integer", "default": 1024},
+                "python_version": {"type": "string", "default": "3.12"},
+                "workflow_filename": {"type": "string", "default": "mcu-ci.yml"},
+                "force": {"type": "boolean", "default": False},
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            "required": ["target"],
+        },
+    },
 ]
 
 
@@ -776,6 +817,32 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             mcp_script=args.get("mcp_script"),
             timeout_s=float(args.get("timeout_s", 1.5)),
             probe_default_local=bool(args.get("probe_default_local", True)),
+        )
+    if name == "mcu_init_ci":
+        return generate_ci_templates(
+            args["target"],
+            out_dir=args.get("out_dir"),
+            project_name=str(args.get("project_name", "mcu_firmware")),
+            mcu=args.get("mcu"),
+            formats=args.get("formats"),
+            firmware_dir=args.get("firmware_dir"),
+            hardware_spec=args.get("hardware_spec"),
+            build_dir=args.get("build_dir"),
+            elf_path=args.get("elf_path"),
+            map_path=args.get("map_path"),
+            scenario_path=args.get("scenario_path"),
+            include_rtos=args.get("include_rtos"),
+            include_virtual_hil=bool(args.get("include_virtual_hil", True)),
+            include_bsp_check=bool(args.get("include_bsp_check", True)),
+            include_pin_audit=bool(args.get("include_pin_audit", True)),
+            include_size_gate=bool(args.get("include_size_gate", True)),
+            max_flash_pct=float(args.get("max_flash_pct", 85.0)),
+            max_ram_pct=float(args.get("max_ram_pct", 80.0)),
+            max_func_stack=int(args.get("max_func_stack", 1024)),
+            python_version=str(args.get("python_version", "3.12")),
+            workflow_filename=str(args.get("workflow_filename", "mcu-ci.yml")),
+            force=bool(args.get("force", False)),
+            dry_run=bool(args.get("dry_run", False)),
         )
     raise ValueError(f"Unknown MCP tool: {name}")
 

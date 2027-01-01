@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.6."""
+"""Unified CLI entrypoint (`agent-mcu`) for agent-mcu-flow v0.7."""
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,11 @@ from typing import Any
 
 from agent_mcu_flow import __version__
 from agent_mcu_flow.arch_check import run_cppcheck, scan_architecture
+from agent_mcu_flow.ci_gen import (
+    SUPPORTED_CI_FORMATS,
+    SUPPORTED_CI_TARGETS,
+    generate_ci_templates,
+)
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
 from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
 from agent_mcu_flow.env_detect import detect_environment
@@ -351,6 +356,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--force", action="store_true")
     p_sc.add_argument("--json", action="store_true")
 
+    p_ci = sub.add_parser(
+        "init-ci",
+        help="Generate GitHub Actions workflow, Makefile, and Justfile verification gates for STM32/ESP32/MSPM0/CH32V",
+    )
+    p_ci.add_argument("--target", choices=list(SUPPORTED_CI_TARGETS), required=True)
+    p_ci.add_argument("--out", type=Path, help="Output project directory (omit or use --dry-run to preview JSON)")
+    p_ci.add_argument("--name", default="mcu_firmware", help="Firmware project name")
+    p_ci.add_argument("--mcu", help="Explicit MCU part number (defaults per target)")
+    p_ci.add_argument(
+        "--formats",
+        action="append",
+        default=[],
+        help=f"Output formats (repeatable or comma-separated: {', '.join(SUPPORTED_CI_FORMATS)}; default: all)",
+    )
+    p_ci.add_argument("--firmware-dir", help="Firmware source directory to audit")
+    p_ci.add_argument("--hardware-spec", help="Path to hardware_spec.json or ESP32 pinmap.json")
+    p_ci.add_argument("--build-dir", help="Firmware build directory containing *.su stack files")
+    p_ci.add_argument("--elf", help="Firmware ELF path for size-gate")
+    p_ci.add_argument("--map", help="Linker .map path for DMA SRAM placement audit")
+    p_ci.add_argument("--scenario", help="Boardless virtual HIL scenario JSON path")
+    p_ci.add_argument("--with-rtos", action="store_true", help="Force-enable FreeRTOS rtos-audit gate")
+    p_ci.add_argument("--no-rtos", action="store_true", help="Disable FreeRTOS rtos-audit gate")
+    p_ci.add_argument("--no-virtual-hil", action="store_true", help="Disable virtual HIL smoke check gate")
+    p_ci.add_argument("--no-bsp-check", action="store_true", help="Omit --bsp-layer-check on arch-check")
+    p_ci.add_argument("--no-pin-audit", action="store_true", help="Disable pin-audit gate")
+    p_ci.add_argument("--no-size-gate", action="store_true", help="Disable ELF32/stack size-gate")
+    p_ci.add_argument("--max-flash-pct", type=float, default=85.0)
+    p_ci.add_argument("--max-ram-pct", type=float, default=80.0)
+    p_ci.add_argument("--max-func-stack", type=int, default=1024)
+    p_ci.add_argument("--python-version", default="3.12")
+    p_ci.add_argument("--workflow-filename", default="mcu-ci.yml")
+    p_ci.add_argument("--dry-run", action="store_true", help="Render templates in JSON output without writing files")
+    p_ci.add_argument("--force", action="store_true", help="Overwrite existing generated files")
+    p_ci.add_argument("--json", action="store_true")
+
     sub.add_parser("mcp", help="Run zero-dependency stdio MCP server")
     return parser
 
@@ -657,6 +697,41 @@ def main(argv: list[str] | None = None) -> int:
             )
             _emit(rep, True)
             return 0
+        if args.cmd == "init-ci":
+            if args.with_rtos and args.no_rtos:
+                raise ValueError("--with-rtos and --no-rtos are mutually exclusive")
+            include_rtos: bool | None = None
+            if args.with_rtos:
+                include_rtos = True
+            elif args.no_rtos:
+                include_rtos = False
+            rep = generate_ci_templates(
+                args.target,
+                out_dir=args.out,
+                project_name=args.name,
+                mcu=args.mcu,
+                formats=args.formats or None,
+                firmware_dir=args.firmware_dir,
+                hardware_spec=args.hardware_spec,
+                build_dir=args.build_dir,
+                elf_path=args.elf,
+                map_path=args.map,
+                scenario_path=args.scenario,
+                include_rtos=include_rtos,
+                include_virtual_hil=not args.no_virtual_hil,
+                include_bsp_check=not args.no_bsp_check,
+                include_pin_audit=not args.no_pin_audit,
+                include_size_gate=not args.no_size_gate,
+                max_flash_pct=args.max_flash_pct,
+                max_ram_pct=args.max_ram_pct,
+                max_func_stack=args.max_func_stack,
+                python_version=args.python_version,
+                workflow_filename=args.workflow_filename,
+                force=args.force,
+                dry_run=args.dry_run,
+            )
+            _emit(rep, True)
+            return 0 if rep["passed"] else 2
         return 1
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)

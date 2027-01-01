@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>agent-mcu-flow v0.7.0 · AI-Native Multi-MCU &amp; 6-Backend HIL Verification Platform</title>
+<style>
+:root {
+  --bg: #F6F5F0;
+  --surface: #FFFFFF;
+  --surface-alt: #EFECE4;
+  --surface-subtle: #F9F8F4;
+  --border: #DFDDD4;
+  --border-strong: #C9C5B8;
+  --ink: #141517;
+  --ink-body: #3C4047;
+  --ink-muted: #666B75;
+  --accent: #0E6B47;
+  --accent-hover: #0B5538;
+  --accent-tint: #EAF5EF;
+  --accent-line: #B7DEC9;
+  --copper: #9A5B13;
+  --copper-tint: #FAF3E8;
+  --copper-line: #E5CFAF;
+  --crimson: #B42318;
+  --crimson-tint: #FEF2F2;
+  --crimson-line: #FECACA;
+  --slate: #1E3A5F;
+  --slate-tint: #EDF3FA;
+  --slate-line: #C2D6EC;
+  --sans: "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; overflow-x: clip; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink-body);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-x: clip;
+}
+.mono { font-family: var(--mono); }
+.num { font-variant-numeric: tabular-nums; }
+a { color: inherit; text-decoration: none; }
+button { font-family: inherit; cursor: pointer; }
+
+.container { max-width: 1240px; margin: 0 auto; padding: 0 24px; }
+
+/* Sticky Topbar */
+.topbar {
+  position: sticky; top: 0; z-index: 40; height: 56px;
+  background: rgba(246, 245, 240, 0.96);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(6px);
+}
+.topbar-inner {
+  height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+}
+.brand { display: flex; align-items: center; gap: 10px; flex-shrink: 0; white-space: nowrap; }
+.brand-mark {
+  width: 26px; height: 26px; border-radius: 5px; background: var(--ink); color: #FFFFFF;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: -0.04em;
+}
+.brand-name { font-size: 15px; font-weight: 700; color: var(--ink); }
+.ver-chip {
+  font-family: var(--mono); font-size: 12px; color: var(--accent);
+  background: var(--accent-tint); border: 1px solid var(--accent-line);
+  border-radius: 4px; padding: 1px 7px; font-weight: 600;
+}
+.nav-links { display: flex; align-items: center; gap: 18px; overflow-x: auto; }
+.nav-links a {
+  font-size: 13px; color: var(--ink-muted); white-space: nowrap;
+  padding: 4px 0; border-bottom: 2px solid transparent;
+}
+.nav-links a:hover { color: var(--ink); border-bottom-color: var(--accent); }
+.top-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 12px; border-radius: 4px;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink);
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.btn:hover { background: var(--surface-subtle); border-color: var(--ink); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+/* Hero */
+.hero { padding: 44px 0 32px; border-bottom: 1px solid var(--border); }
+.hero-kicker {
+  display: inline-block; font-family: var(--mono); font-size: 12px; color: var(--copper);
+  background: var(--copper-tint); border: 1px solid var(--copper-line);
+  border-radius: 4px; padding: 2px 9px; margin-bottom: 12px;
+}
+.hero-title {
+  margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.18;
+  color: var(--ink); font-weight: 700; letter-spacing: -0.02em;
+}
+.hero-sub { margin: 0 0 24px; max-width: 860px; font-size: 15px; color: var(--ink-body); }
+
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px;
+}
+.kpi-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 14px 16px;
+}
+.kpi-val {
+  font-family: var(--mono); font-size: 22px; font-weight: 700; color: var(--ink);
+  line-height: 1.2;
+}
+.kpi-label { font-size: 12px; color: var(--ink-muted); margin-top: 4px; }
+
+/* Sections */
+section { padding: 36px 0; border-bottom: 1px solid var(--border); }
+section:last-of-type { border-bottom: none; }
+.sec-head {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 16px;
+  flex-wrap: wrap; margin-bottom: 20px;
+}
+.sec-kicker {
+  font-family: var(--mono); font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.08em; color: var(--accent); font-weight: 700;
+}
+.sec-title { margin: 4px 0 0; font-size: 22px; color: var(--ink); font-weight: 700; }
+.sec-desc { margin: 6px 0 0; max-width: 780px; color: var(--ink-muted); font-size: 13.5px; }
+
+/* Diagram Panels */
+.diagram-box {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 20px; overflow-x: auto; margin-bottom: 20px;
+}
+.diagram-box svg { display: block; width: 100%; height: auto; min-width: 760px; }
+
+/* Filter Pills */
+.pill-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pill {
+  height: 30px; padding: 0 12px; border-radius: 4px;
+  border: 1px solid var(--border-strong); background: var(--surface);
+  color: var(--ink-body); font-size: 12px; font-weight: 600;
+}
+.pill:hover { border-color: var(--ink); color: var(--ink); }
+.pill.active { background: var(--ink); border-color: var(--ink); color: #FFFFFF; }
+
+/* Tables */
+.table-wrap {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  overflow-x: auto;
+}
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td {
+  text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th {
+  background: var(--surface-subtle); font-size: 11.5px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-muted);
+}
+tr:last-child td { border-bottom: none; }
+tr:hover td { background: #FAF9F5; }
+
+/* Badges */
+.tag {
+  display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 600;
+  padding: 1px 6px; border-radius: 3px; white-space: nowrap;
+}
+.tag-green { background: var(--accent-tint); color: var(--accent); border: 1px solid var(--accent-line); }
+.tag-copper { background: var(--copper-tint); color: var(--copper); border: 1px solid var(--copper-line); }
+.tag-red { background: var(--crimson-tint); color: var(--crimson); border: 1px solid var(--crimson-line); }
+.tag-slate { background: var(--slate-tint); color: var(--slate); border: 1px solid var(--slate-line); }
+
+/* Cards & Code */
+.card-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;
+}
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 16px;
+}
+.card h3 { margin: 0 0 6px; font-size: 15px; color: var(--ink); }
+.card p { margin: 0 0 10px; font-size: 13px; color: var(--ink-body); }
+
+.code-block {
+  position: relative; background: #16191D; color: #E8EAEE; border-radius: 6px;
+  padding: 14px 16px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
+  overflow-x: auto; margin: 0;
+}
+.copy-btn {
+  position: absolute; top: 8px; right: 8px; height: 24px; padding: 0 8px;
+  border-radius: 3px; border: 1px solid #3A404A; background: #232830; color: #D5D9E0;
+  font-family: var(--mono); font-size: 11px;
+}
+.copy-btn:hover { background: #313844; color: #FFFFFF; }
+
+.search-row {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+  margin-bottom: 14px;
+}
+.search-input {
+  height: 34px; min-width: 260px; flex: 1; max-width: 420px;
+  padding: 0 12px; border-radius: 4px; border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--ink); font-family: var(--mono); font-size: 12.5px;
+}
+.search-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.ci-panel {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 18px;
+}
+.ci-meta {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0;
+}
+
+footer {
+  padding: 28px 0 42px; color: var(--ink-muted); font-size: 12.5px;
+  border-top: 1px solid var(--border);
+}
+.footer-inner {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center;
+}
+@media (max-width: 720px) {
+  .nav-links { display: none; }
+  .container { padding: 0 16px; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="container topbar-inner">
+    <div class="brand">
+      <span class="brand-mark">MCU</span>
+      <span class="brand-name">agent-mcu-flow</span>
+      <span class="ver-chip">v0.7.0</span>
+    </div>
+    <nav class="nav-links" aria-label="Primary navigation">
+      <a href="#hil-matrix">6-Backend HIL</a>
+      <a href="#svd-fault">SVD &amp; HardFault</a>
+      <a href="#arch-gate">BSP-APP-TASK</a>
+      <a href="#init-ci">CI Generator</a>
+      <a href="#reference">CLI &amp; MCP</a>
+    </nav>
+    <div class="top-actions">
+      <a class="btn" href="https://github.com/linxi27667/agent-mcu-flow">GitHub</a>
+      <a class="btn btn-primary" href="https://github.com/linxi27667/agent-mcu-flow/releases/tag/v0.7.0">Release v0.7.0</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="container">
+      <span class="hero-kicker">ZERO-DEPENDENCY STDLIB · STM32 · ESP32 · MSPM0 · CH32V</span>
+      <h1 class="hero-title">AI-Native Multi-MCU Firmware &amp; 6-Backend HIL Verification Engine</h1>
+      <p class="hero-sub">
+        Deterministic shift-left gates, single-source Keil/CMake dual-build sync, zero-dependency CMSIS-SVD &amp; Cortex-M HardFault decoding,
+        unified 6-backend Hardware-in-the-Loop switching (<code>probe-rs</code>, <code>jlink</code>, <code>openocd</code>, <code>pyocd</code>,
+        <code>virtual</code>, <code>velxio</code>), and turnkey firmware CI bootstrap (<code>agent-mcu init-ci</code>).
+      </p>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-val num">0 deps</div>
+          <div class="kpi-label">Pure Python 3.11+ stdlib runtime</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val num">6 backends</div>
+          <div class="kpi-label">4 silicon + 2 boardless virtual HIL</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val num">30 CLI</div>
+          <div class="kpi-label">Subcommands incl. <code>init-ci</code></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val num">29 MCP</div>
+          <div class="kpi-label">Zero-dep stdio JSON-RPC 2.0 tools</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val num">4 MCUs</div>
+          <div class="kpi-label">STM32 · ESP32 · MSPM0 · CH32V</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 1: 6-Backend HIL Architecture & Matrix -->
+  <section id="hil-matrix">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">01 · Unified Verification Bus</div>
+          <h2 class="sec-title">6-Backend HIL Architecture &amp; Honesty Matrix</h2>
+          <p class="sec-desc">
+            Switch between physical debug probes and boardless deterministic virtual runners with one flag
+            (<code>--backend &lt;name&gt;</code>). Virtual runs strictly enforce <code>hardware_verified: false</code> so CI never confuses simulation with silicon sign-off.
+          </p>
+        </div>
+        <div class="pill-bar" role="tablist" aria-label="Backend filter">
+          <button class="pill active" data-bk-filter="all" type="button">All (6)</button>
+          <button class="pill" data-bk-filter="hardware" type="button">Real Silicon (4)</button>
+          <button class="pill" data-bk-filter="virtual" type="button">Boardless Virtual (2)</button>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 1120 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="agent-mcu-flow 6-backend HIL architecture">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#666B75"/>
+            </marker>
+          </defs>
+          <!-- Layer 1: Entrypoints -->
+          <rect x="16" y="26" width="180" height="254" rx="8" fill="#F9F8F4" stroke="#C9C5B8"/>
+          <text x="106" y="52" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#0E6B47">ENTRYPOINTS</text>
+          <rect x="32" y="70" width="148" height="54" rx="6" fill="#FFFFFF" stroke="#0E6B47" stroke-width="1.5"/>
+          <text x="106" y="93" text-anchor="middle" font-size="13" font-weight="700" fill="#141517">agent-mcu CLI</text>
+          <text x="106" y="112" text-anchor="middle" font-family="monospace" font-size="11" fill="#666B75">30 subcommands</text>
+
+          <rect x="32" y="140" width="148" height="54" rx="6" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+          <text x="106" y="163" text-anchor="middle" font-size="13" font-weight="700" fill="#141517">Stdio MCP Server</text>
+          <text x="106" y="182" text-anchor="middle" font-family="monospace" font-size="11" fill="#666B75">29 JSON-RPC tools</text>
+
+          <rect x="32" y="210" width="148" height="54" rx="6" fill="#FAF3E8" stroke="#9A5B13" stroke-width="1.5"/>
+          <text x="106" y="233" text-anchor="middle" font-size="13" font-weight="700" fill="#141517">init-ci Workflows</text>
+          <text x="106" y="252" text-anchor="middle" font-family="monospace" font-size="11" fill="#9A5B13">GHA · Make · Just</text>
+
+          <!-- Arrow 1->2 -->
+          <line x1="196" y1="153" x2="232" y2="153" stroke="#666B75" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <!-- Layer 2: Shift-Left Gates -->
+          <rect x="236" y="26" width="224" height="254" rx="8" fill="#F9F8F4" stroke="#C9C5B8"/>
+          <text x="348" y="52" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#0E6B47">SHIFT-LEFT STATIC GATES</text>
+          <rect x="252" y="68" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
+          <text x="348" y="88" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">pin-audit · esp-pin-audit</text>
+          <rect x="252" y="108" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
+          <text x="348" y="128" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">ioc-audit · repo-hygiene</text>
+          <rect x="252" y="148" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
+          <text x="348" y="168" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">arch-check (BSP-APP-TASK)</text>
+          <rect x="252" y="188" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
+          <text x="348" y="208" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">rtos-audit · size-gate (DMA)</text>
+          <rect x="252" y="228" width="192" height="32" rx="4" fill="#FFFFFF" stroke="#DFDDD4"/>
+          <text x="348" y="248" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#141517">host-test (C11 FSM/Ring)</text>
+
+          <!-- Arrow 2->3 -->
+          <line x1="460" y1="153" x2="496" y2="153" stroke="#666B75" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <!-- Layer 3: Unified HIL Switch -->
+          <rect x="500" y="26" width="356" height="254" rx="8" fill="#FFFFFF" stroke="#141517" stroke-width="1.5"/>
+          <text x="678" y="52" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#141517">UNIFIED 6-BACKEND HIL SWITCH (hil-run)</text>
+
+          <!-- Silicon row -->
+          <text x="516" y="76" font-family="monospace" font-size="10.5" font-weight="700" fill="#0E6B47">REAL SILICON (hardware_verified: true)</text>
+          <rect x="516" y="86" width="156" height="44" rx="5" fill="#EAF5EF" stroke="#0E6B47"/>
+          <text x="594" y="105" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#0E6B47">probe-rs</text>
+          <text x="594" y="121" text-anchor="middle" font-size="10.5" fill="#3C4047">v0.32 MI · RTT · Flash</text>
+
+          <rect x="684" y="86" width="156" height="44" rx="5" fill="#EAF5EF" stroke="#0E6B47"/>
+          <text x="762" y="105" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#0E6B47">jlink</text>
+          <text x="762" y="121" text-anchor="middle" font-size="10.5" fill="#3C4047">SWD · SVD · GDB Fault</text>
+
+          <rect x="516" y="138" width="156" height="44" rx="5" fill="#EAF5EF" stroke="#0E6B47"/>
+          <text x="594" y="157" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#0E6B47">openocd</text>
+          <text x="594" y="173" text-anchor="middle" font-size="10.5" fill="#3C4047">ST-Link · CMSIS-DAP</text>
+
+          <rect x="684" y="138" width="156" height="44" rx="5" fill="#EAF5EF" stroke="#0E6B47"/>
+          <text x="762" y="157" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#0E6B47">pyocd</text>
+          <text x="762" y="173" text-anchor="middle" font-size="10.5" fill="#3C4047">CMSIS-DAP · Packs</text>
+
+          <!-- Virtual row -->
+          <text x="516" y="206" font-family="monospace" font-size="10.5" font-weight="700" fill="#9A5B13">BOARDLESS VIRTUAL (hardware_verified: false)</text>
+          <rect x="516" y="216" width="156" height="48" rx="5" fill="#FAF3E8" stroke="#9A5B13"/>
+          <text x="594" y="236" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#9A5B13">virtual</text>
+          <text x="594" y="253" text-anchor="middle" font-size="10.5" fill="#3C4047">Offline Playbook / Worker</text>
+
+          <rect x="684" y="216" width="156" height="48" rx="5" fill="#FAF3E8" stroke="#9A5B13"/>
+          <text x="762" y="236" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#9A5B13">velxio</text>
+          <text x="762" y="253" text-anchor="middle" font-size="10.5" fill="#3C4047">External HTTP/WS Bridge</text>
+
+          <!-- Arrow 3->4 -->
+          <line x1="856" y1="153" x2="892" y2="153" stroke="#666B75" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <!-- Layer 4: Evidence -->
+          <rect x="896" y="26" width="208" height="254" rx="8" fill="#F9F8F4" stroke="#C9C5B8"/>
+          <text x="1000" y="52" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#1E3A5F">EVIDENCE &amp; AUDIT</text>
+          <rect x="912" y="72" width="176" height="44" rx="5" fill="#FFFFFF" stroke="#C2D6EC"/>
+          <text x="1000" y="91" text-anchor="middle" font-family="monospace" font-size="11.5" font-weight="700" fill="#141517">Pyqt_Rtt_Viewer JSONL</text>
+          <text x="1000" y="107" text-anchor="middle" font-size="10.5" fill="#666B75">rtt-audit panic &amp; WDT</text>
+
+          <rect x="912" y="130" width="176" height="44" rx="5" fill="#FFFFFF" stroke="#C2D6EC"/>
+          <text x="1000" y="149" text-anchor="middle" font-family="monospace" font-size="11.5" font-weight="700" fill="#141517">SVD + Clock Truth</text>
+          <text x="1000" y="165" text-anchor="middle" font-size="10.5" fill="#666B75">SYSCLK / FLASH_ACR</text>
+
+          <rect x="912" y="188" width="176" height="72" rx="5" fill="#EDF3FA" stroke="#1E3A5F"/>
+          <text x="1000" y="209" text-anchor="middle" font-family="monospace" font-size="11.5" font-weight="700" fill="#1E3A5F">hil_manifest.json</text>
+          <text x="1000" y="227" text-anchor="middle" font-size="10.5" fill="#3C4047">SHA-256 + report.md</text>
+          <text x="1000" y="244" text-anchor="middle" font-family="monospace" font-size="10" fill="#9A5B13">hardware_verified flag</text>
+        </svg>
+      </div>
+
+      <div class="table-wrap">
+        <table id="hil-table">
+          <thead>
+            <tr>
+              <th>Backend</th>
+              <th>Class</th>
+              <th>Flash &amp; Verify</th>
+              <th>SVD / Clock Read</th>
+              <th>Fault Decode</th>
+              <th>RTT JSONL</th>
+              <th>Honesty Guarantee</th>
+              <th>Primary Invocation</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-bk-class="hardware">
+              <td class="mono"><strong>probe-rs</strong></td>
+              <td><span class="tag tag-green">Silicon</span></td>
+              <td><code>download --verify</code></td>
+              <td><code>read b32</code> coalesced</td>
+              <td>Use <code>jlink</code> / <code>gdb</code></td>
+              <td>Native <code>attach</code> / <code>run</code></td>
+              <td class="mono">hardware_verified=true</td>
+              <td class="mono">hil-run --backend probe-rs</td>
+            </tr>
+            <tr data-bk-class="hardware">
+              <td class="mono"><strong>jlink</strong></td>
+              <td><span class="tag tag-green">Silicon</span></td>
+              <td>J-Link Commander</td>
+              <td>Commander / GDB</td>
+              <td>Full M0+/M4/M7/M33</td>
+              <td>J-Link RTT / JSONL</td>
+              <td class="mono">hardware_verified=true</td>
+              <td class="mono">hil-run --backend jlink</td>
+            </tr>
+            <tr data-bk-class="hardware">
+              <td class="mono"><strong>openocd</strong></td>
+              <td><span class="tag tag-green">Silicon</span></td>
+              <td><code>program verify reset</code></td>
+              <td>GDB server bridge</td>
+              <td>Via GDB target</td>
+              <td>RTT server / raw log</td>
+              <td class="mono">hardware_verified=true</td>
+              <td class="mono">hil-run --backend openocd</td>
+            </tr>
+            <tr data-bk-class="hardware">
+              <td class="mono"><strong>pyocd</strong></td>
+              <td><span class="tag tag-green">Silicon</span></td>
+              <td><code>pyocd flash</code></td>
+              <td>CMSIS-DAP / GDB</td>
+              <td>Via GDB target</td>
+              <td><code>rtt-audit</code> bridge</td>
+              <td class="mono">hardware_verified=true</td>
+              <td class="mono">hil-run --backend pyocd</td>
+            </tr>
+            <tr data-bk-class="virtual">
+              <td class="mono"><strong>virtual</strong></td>
+              <td><span class="tag tag-copper">Virtual</span></td>
+              <td>ELF/HEX/BIN header + SHA-256</td>
+              <td><code>--scenario</code> snapshots</td>
+              <td>Virtual SCB/CFSR frame</td>
+              <td>Playbook / JSONL worker</td>
+              <td class="mono">hardware_verified=false</td>
+              <td class="mono">virtual-hil &lt;scenario.json&gt;</td>
+            </tr>
+            <tr data-bk-class="virtual">
+              <td class="mono"><strong>velxio</strong></td>
+              <td><span class="tag tag-copper">Virtual</span></td>
+              <td>External HTTP/WS bridge</td>
+              <td>Scenario / external API</td>
+              <td>External / snapshot</td>
+              <td>UART/RTT bridge stream</td>
+              <td class="mono">hardware_verified=false</td>
+              <td class="mono">virtual-hil --backend velxio</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 2: CMSIS-SVD, Clock Truth & HardFault Workflow -->
+  <section id="svd-fault">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">02 · Zero-Dependency Register Truth</div>
+          <h2 class="sec-title">CMSIS-SVD, Real Clock Verification &amp; Adaptive HardFault Decode</h2>
+          <p class="sec-desc">
+            Read official CMSIS-SVD XML offline before writing register code, verify real RCC + FLASH_ACR wait states on hardware or virtual snapshots,
+            and auto-adapt Cortex-M0/M0+/M23 (ARMv6-M) vs Cortex-M3/M4/M7/M33 (CFSR/HFSR/MMFAR/BFAR) fault decoding via CPUID.
+          </p>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 1120 156" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CMSIS-SVD and HardFault workflow pipeline">
+          <defs>
+            <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0E6B47"/>
+            </marker>
+          </defs>
+          <rect x="14" y="24" width="194" height="106" rx="7" fill="#F9F8F4" stroke="#0E6B47" stroke-width="1.5"/>
+          <text x="111" y="50" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#0E6B47">1. svd-query</text>
+          <text x="111" y="72" text-anchor="middle" font-size="11.5" fill="#141517">Offline XML parse</text>
+          <text x="111" y="92" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">derivedFrom · bitfields</text>
+          <text x="111" y="112" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">reset values · offsets</text>
+
+          <line x1="208" y1="77" x2="240" y2="77" stroke="#0E6B47" stroke-width="1.6" marker-end="url(#arr2)"/>
+
+          <rect x="244" y="24" width="194" height="106" rx="7" fill="#FFFFFF" stroke="#C9C5B8"/>
+          <text x="341" y="50" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#141517">2. svd-read</text>
+          <text x="341" y="72" text-anchor="middle" font-size="11.5" fill="#141517">Coalesced 32-bit read</text>
+          <text x="341" y="92" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">--expect RCC.CR.PLLRDY=1</text>
+          <text x="341" y="112" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">jlink|probe-rs|virtual</text>
+
+          <line x1="438" y1="77" x2="470" y2="77" stroke="#0E6B47" stroke-width="1.6" marker-end="url(#arr2)"/>
+
+          <rect x="474" y="24" width="194" height="106" rx="7" fill="#FFFFFF" stroke="#C9C5B8"/>
+          <text x="571" y="50" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#141517">3. clock-check</text>
+          <text x="571" y="72" text-anchor="middle" font-size="11.5" fill="#141517">RCC + FLASH_ACR math</text>
+          <text x="571" y="92" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">SYSCLK / HCLK / PCLK</text>
+          <text x="571" y="112" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">F1 / F4 / G4 / L4 / H7</text>
+
+          <line x1="668" y1="77" x2="700" y2="77" stroke="#0E6B47" stroke-width="1.6" marker-end="url(#arr2)"/>
+
+          <rect x="704" y="24" width="194" height="106" rx="7" fill="#FEF2F2" stroke="#B42318" stroke-width="1.5"/>
+          <text x="801" y="50" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#B42318">4. fault-decode</text>
+          <text x="801" y="72" text-anchor="middle" font-size="11.5" fill="#141517">CPUID auto-adaptation</text>
+          <text x="801" y="92" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">MSP/PSP stacked PC/LR</text>
+          <text x="801" y="112" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">CFSR/HFSR/MMFAR/BFAR</text>
+
+          <line x1="898" y1="77" x2="930" y2="77" stroke="#0E6B47" stroke-width="1.6" marker-end="url(#arr2)"/>
+
+          <rect x="934" y="24" width="172" height="106" rx="7" fill="#EDF3FA" stroke="#1E3A5F" stroke-width="1.5"/>
+          <text x="1020" y="50" text-anchor="middle" font-family="monospace" font-size="12" font-weight="700" fill="#1E3A5F">5. Root Cause</text>
+          <text x="1020" y="72" text-anchor="middle" font-size="11.5" fill="#141517">ELF addr2line map</text>
+          <text x="1020" y="92" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">ESP32 Guru Meditation</text>
+          <text x="1020" y="112" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#666B75">RTT WDT / Panic trace</text>
+        </svg>
+      </div>
+
+      <div class="card-grid">
+        <div class="card">
+          <h3>Verify Real STM32 Clocks (Live or Virtual)</h3>
+          <p>Detects wrong HSE crystal values, missing Flash wait states, or PLL misconfiguration before peripherals run.</p>
+          <pre class="code-block"><button class="copy-btn" data-copy="agent-mcu clock-check --backend virtual --scenario examples/virtual-hil/stm32f407_safety_scenario.json --family STM32F407ZE --hse-mhz 8 --expect-sysclk-mhz 168 --json" type="button">Copy</button>agent-mcu clock-check --backend virtual \
+  --scenario examples/virtual-hil/stm32f407_safety_scenario.json \
+  --family STM32F407ZE --hse-mhz 8 --expect-sysclk-mhz 168 --json</pre>
+        </div>
+        <div class="card">
+          <h3>Decode Cortex-M0+ / M4 / M7 / M33 HardFault</h3>
+          <p>Reads SCB registers + EXC_RETURN stacked frame and resolves crashing PC/LR against your ELF via <code>addr2line</code>.</p>
+          <pre class="code-block"><button class="copy-btn" data-copy="agent-mcu fault-decode --backend jlink --device STM32F407ZE --elf build/firmware.elf --json" type="button">Copy</button>agent-mcu fault-decode --backend jlink \
+  --device STM32F407ZE --elf build/firmware.elf --json</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 3: BSP-APP-TASK Gate & Shift-Left Quality -->
+  <section id="arch-gate">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">03 · Firmware Architecture &amp; Memory Safety</div>
+          <h2 class="sec-title"><code>BSP-APP-TASK</code> Layer Gate &amp; Shift-Left Audits</h2>
+          <p class="sec-desc">
+            Keep portable application logic isolated from vendor HAL headers, verify FreeRTOS heap &amp; NVIC <code>FromISR</code> rules,
+            and block DMA buffers from landing in non-DMA memories (STM32F4 CCMRAM / STM32H7 DTCM).
+          </p>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 1120 205" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="BSP-APP-TASK strict unidirectional dependency diagram">
+          <defs>
+            <marker id="arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0E6B47"/>
+            </marker>
+            <marker id="arr-bad" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#B42318"/>
+            </marker>
+          </defs>
+          <rect x="24" y="34" width="210" height="92" rx="7" fill="#F9F8F4" stroke="#666B75" stroke-width="1.5"/>
+          <text x="129" y="62" text-anchor="middle" font-family="monospace" font-size="13" font-weight="700" fill="#141517">0. config/</text>
+          <text x="129" y="84" text-anchor="middle" font-size="11.5" fill="#3C4047">board_pins.h · app_config.h</text>
+          <text x="129" y="106" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#0E6B47">SHA-256 Pin Contract</text>
+
+          <line x1="234" y1="80" x2="294" y2="80" stroke="#0E6B47" stroke-width="2" marker-end="url(#arr-ok)"/>
+
+          <rect x="300" y="34" width="224" height="92" rx="7" fill="#EAF5EF" stroke="#0E6B47" stroke-width="1.5"/>
+          <text x="412" y="62" text-anchor="middle" font-family="monospace" font-size="13" font-weight="700" fill="#0E6B47">1. driver/ &amp; bsp/</text>
+          <text x="412" y="84" text-anchor="middle" font-size="11.5" fill="#3C4047">Hardware abstraction ops</text>
+          <text x="412" y="106" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#B42318">BSP001: No HAL in bsp_*.h/c</text>
+
+          <line x1="524" y1="80" x2="584" y2="80" stroke="#0E6B47" stroke-width="2" marker-end="url(#arr-ok)"/>
+
+          <rect x="590" y="34" width="224" height="92" rx="7" fill="#EDF3FA" stroke="#1E3A5F" stroke-width="1.5"/>
+          <text x="702" y="62" text-anchor="middle" font-family="monospace" font-size="13" font-weight="700" fill="#1E3A5F">2. application/</text>
+          <text x="702" y="84" text-anchor="middle" font-size="11.5" fill="#3C4047">Pure-C11 Zero-Heap FSM</text>
+          <text x="702" y="106" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#1E3A5F">Host-testable (HOST_TEST=1)</text>
+
+          <line x1="814" y1="80" x2="874" y2="80" stroke="#0E6B47" stroke-width="2" marker-end="url(#arr-ok)"/>
+
+          <rect x="880" y="34" width="216" height="92" rx="7" fill="#FAF3E8" stroke="#9A5B13" stroke-width="1.5"/>
+          <text x="988" y="62" text-anchor="middle" font-family="monospace" font-size="13" font-weight="700" fill="#9A5B13">3. task/</text>
+          <text x="988" y="84" text-anchor="middle" font-size="11.5" fill="#3C4047">RTOS threads &amp; ISR queues</text>
+          <text x="988" y="106" text-anchor="middle" font-family="monospace" font-size="10.5" fill="#9A5B13">rtos-audit NVIC &amp; Heap</text>
+
+          <!-- Forbidden reverse arrow -->
+          <path d="M 702 126 C 702 178, 412 178, 412 132" fill="none" stroke="#B42318" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arr-bad)"/>
+          <rect x="466" y="152" width="188" height="26" rx="4" fill="#FEF2F2" stroke="#FECACA"/>
+          <text x="560" y="169" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#B42318">BLOCKED: DEP001 Reverse</text>
+        </svg>
+      </div>
+
+      <div class="card-grid">
+        <div class="card">
+          <h3><span class="tag tag-green">size-gate</span> ELF32 + Stack + DMA</h3>
+          <p>Enforces Flash/RAM percentage caps, parses GCC <code>*.su</code> stack frames, and flags <code>DMA_MEM001</code> when DMA symbols land in CCMRAM or DTCM.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-copper">pin-audit</span> EDA-to-MCU Contract</h3>
+          <p>Cross-checks <code>hardware_spec.json</code> / <code>.enet</code> against <code>board_pins.h</code>, CubeMX <code>main.h</code>, and <code>.ioc</code> for <code>PIN_DRIFT</code> and reserved pins.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-red">rtos-audit</span> FreeRTOS NVIC &amp; Heap</h3>
+          <p>Detects <code>HAL_NVIC_SetPriority &lt; configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY</code> in <code>FromISR</code> handlers and task stack overcommit.</p>
+        </div>
+        <div class="card">
+          <h3><span class="tag tag-slate">build-sync</span> Keil5 + CMake SSOT</h3>
+          <p>Synchronizes <code>build_sources.json</code> into Keil AC6 <code>.uvprojx</code> and CMake targets without duplicate compile entries or broken <code>USER CODE</code> hooks.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 4: Interactive Firmware CI Generator -->
+  <section id="init-ci">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">04 · New in v0.7.0</div>
+          <h2 class="sec-title">Turnkey Firmware CI &amp; Local Gate Bootstrap (<code>init-ci</code>)</h2>
+          <p class="sec-desc">
+            Generate ready-to-run GitHub Actions workflows, literal-tab Makefiles, and Justfiles tailored to STM32, ESP32, MSPM0, or CH32V in one CLI or MCP call.
+          </p>
+        </div>
+        <div class="pill-bar" role="tablist" aria-label="CI target selector">
+          <button class="pill active" data-ci-target="stm32" type="button">STM32</button>
+          <button class="pill" data-ci-target="esp32" type="button">ESP32</button>
+          <button class="pill" data-ci-target="mspm0" type="button">MSPM0</button>
+          <button class="pill" data-ci-target="ch32v" type="button">CH32V</button>
+        </div>
+      </div>
+
+      <div class="ci-panel">
+        <div class="ci-meta" id="ci-badges"></div>
+        <pre class="code-block" id="ci-cmd-box"><button class="copy-btn" id="ci-copy-btn" type="button">Copy</button><span id="ci-cmd-text"></span></pre>
+        <p style="margin: 12px 0 0; font-size: 12.5px; color: var(--ink-muted);" id="ci-note"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 5: Searchable CLI & MCP Reference -->
+  <section id="reference">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">05 · Complete Command &amp; Tool Surface</div>
+          <h2 class="sec-title">CLI (30 Subcommands) &amp; MCP (29 Tools) Reference</h2>
+          <p class="sec-desc">Filter by command name, MCP tool identifier, or workflow category.</p>
+        </div>
+      </div>
+
+      <div class="search-row">
+        <input class="search-input" id="ref-search" type="search" placeholder="Filter CLI / MCP (e.g. init-ci, rtos, probe-rs, virtual, svd)..." aria-label="Filter CLI and MCP tools">
+        <div class="pill-bar" id="ref-cats">
+          <button class="pill active" data-cat="all" type="button">All (30)</button>
+          <button class="pill" data-cat="ci" type="button">CI &amp; Scaffold</button>
+          <button class="pill" data-cat="gate" type="button">Static Gates</button>
+          <button class="pill" data-cat="svd" type="button">SVD &amp; Fault</button>
+          <button class="pill" data-cat="hil" type="button">HIL &amp; Probes</button>
+          <button class="pill" data-cat="rtos" type="button">RTOS &amp; RTT</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>CLI Subcommand</th>
+              <th>MCP Tool</th>
+              <th>Category</th>
+              <th>Responsibility</th>
+            </tr>
+          </thead>
+          <tbody id="ref-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="container footer-inner">
+    <span><strong>agent-mcu-flow v0.7.0</strong> · Zero-CDN Offline Docs · MIT License</span>
+    <span>Part of the <code>agent-*</code> Embedded Suite · <a href="https://github.com/linxi27667/agent-eda-flow">agent-eda-flow</a> · <a href="https://github.com/linxi27667/Pyqt_Rtt_Viewer">Pyqt_Rtt_Viewer</a></span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  // 1. Copy buttons
+  function copyText(text, btn) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        var old = btn.textContent;
+        btn.textContent = "Copied";
+        setTimeout(function () { btn.textContent = old; }, 1200);
+      });
+    }
+  }
+  document.querySelectorAll(".copy-btn[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      copyText(btn.getAttribute("data-copy") || "", btn);
+    });
+  });
+
+  // 2. HIL matrix filter
+  document.querySelectorAll("[data-bk-filter]").forEach(function (pill) {
+    pill.addEventListener("click", function () {
+      document.querySelectorAll("[data-bk-filter]").forEach(function (p) { p.classList.remove("active"); });
+      pill.classList.add("active");
+      var mode = pill.getAttribute("data-bk-filter");
+      document.querySelectorAll("#hil-table tbody tr").forEach(function (row) {
+        row.style.display = (mode === "all" || row.getAttribute("data-bk-class") === mode) ? "" : "none";
+      });
+    });
+  });
+
+  // 3. CI target previewer
+  var CI_PRESETS = {
+    stm32: {
+      badges: ["STM32F407ZET6", "ARM Cortex-M", "FreeRTOS: ON", "DMA CCMRAM/DTCM Gate", "GHA + Makefile + Justfile"],
+      cmd: "agent-mcu init-ci --target stm32 --mcu STM32F407ZET6 --name lift_ctrl --out ./my_stm32_fw --json",
+      note: "Generates .github/workflows/mcu-ci.yml, Makefile, and Justfile wiring detect, arch-check --strict --bsp-layer-check, repo-hygiene, ioc-audit, pin-audit, rtos-audit, host-test, size-gate (DMA), and virtual-hil."
+    },
+    esp32: {
+      badges: ["esp32s3", "Xtensa / RISC-V", "FreeRTOS: ON", "Strapping-Pin Audit", "GHA + Makefile + Justfile"],
+      cmd: "agent-mcu init-ci --target esp32 --mcu esp32s3 --name edge_node --out ./my_esp32_fw --json",
+      note: "Includes esp-pin-audit (strapping pins / flash SPI / USB OTG), pin-audit, rtos-audit, BSP-APP-TASK arch-check, host-test, size-gate, and virtual-hil smoke verification."
+    },
+    mspm0: {
+      badges: ["MSPM0G3507", "ARM Cortex-M0+", "Bare-Metal Default", "ARMv6-M Stack Gate", "GHA + Makefile + Justfile"],
+      cmd: "agent-mcu init-ci --target mspm0 --mcu MSPM0G3507 --name sensor_node --out ./my_mspm0_fw --json",
+      note: "Tailored for TI MSPM0 Cortex-M0+ projects: arch-check --bsp-layer-check, pin-audit, host-test, ELF32 + -fstack-usage size-gate, and virtual-hil (pass --with-rtos if using FreeRTOS)."
+    },
+    ch32v: {
+      badges: ["CH32V307VCT6", "RISC-V RV32IMAC", "Bare-Metal Default", "RISC-V ELF32 Gate", "GHA + Makefile + Justfile"],
+      cmd: "agent-mcu init-ci --target ch32v --mcu CH32V307VCT6 --name motor_drv --out ./my_ch32v_fw --json",
+      note: "Tailored for WCH CH32V RISC-V projects using riscv-none-elf-gcc: arch-check, pin-audit, pure-C11 host-test, ELF32/stack size-gate, and virtual-hil smoke check."
+    }
+  };
+
+  function renderCi(key) {
+    var d = CI_PRESETS[key];
+    if (!d) return;
+    var badgesEl = document.getElementById("ci-badges");
+    badgesEl.innerHTML = d.badges.map(function (b, idx) {
+      var cls = idx === 0 ? "tag-green" : (idx === 1 ? "tag-slate" : "tag-copper");
+      return '<span class="tag ' + cls + '">' + b + "</span>";
+    }).join("");
+    document.getElementById("ci-cmd-text").textContent = d.cmd;
+    document.getElementById("ci-note").textContent = d.note;
+    document.getElementById("ci-copy-btn").onclick = function () { copyText(d.cmd, this); };
+  }
+  document.querySelectorAll("[data-ci-target]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      document.querySelectorAll("[data-ci-target]").forEach(function (b) { b.classList.remove("active"); });
+      btn.classList.add("active");
+      renderCi(btn.getAttribute("data-ci-target"));
+    });
+  });
+  renderCi("stm32");
+
+  // 4. Complete 30 CLI + 29 MCP Reference Data
+  var COMMANDS = [
+    { cli: "init-ci", mcp: "mcu_init_ci", cat: "ci", desc: "Generate GitHub Actions, Makefile & Justfile verification gates (STM32/ESP32/MSPM0/CH32V)" },
+    { cli: "scaffold", mcp: "mcu_scaffold", cat: "ci", desc: "Scaffold standardized 5-track multi-MCU firmware projects" },
+    { cli: "build-sync", mcp: "mcu_build_sync", cat: "ci", desc: "Sync single-source build_sources.json to Keil5 .uvprojx and CMake" },
+    { cli: "keil-build", mcp: "mcu_keil_build", cat: "ci", desc: "Headless Keil MDK-ARM UV4.exe build with structured error diagnostics" },
+    { cli: "cubemx-apply", mcp: "mcu_cubemx_apply", cat: "ci", desc: "Compile hardware_spec.json to UM1718 CubeMX CLI with .ioc.bak rollback" },
+    { cli: "detect", mcp: "mcu_detect_env", cat: "ci", desc: "Detect MCU toolchains, probes, SVD packs, and virtual HIL readiness" },
+    { cli: "mcp", mcp: "(server entrypoint)", cat: "ci", desc: "Launch 29-tool zero-dependency stdio JSON-RPC 2.0 MCP server" },
+    { cli: "arch-check", mcp: "mcu_arch_check", cat: "gate", desc: "3-layer BSP-APP-TASK dependency, safety (SAFE001/MEM001/LOOP001) & BSP001 gate" },
+    { cli: "size-gate", mcp: "mcu_size_gate", cat: "gate", desc: "ELF32 Flash/RAM budget, -fstack-usage (*.su), and DMA CCMRAM/DTCM placement gate" },
+    { cli: "pin-audit", mcp: "mcu_pin_audit", cat: "gate", desc: "Bidirectional EDA hardware_spec/.enet to firmware pin contract & board_pins.h generator" },
+    { cli: "ioc-audit", mcp: "mcu_ioc_audit", cat: "gate", desc: "Audit STM32CubeMX .ioc pins, clocks, DMA collisions & FreeRTOS NVIC rules" },
+    { cli: "esp-pin-audit", mcp: "mcu_esp_pin_audit", cat: "gate", desc: "Audit ESP32/S2/S3/C3/C6/P4 strapping pins, flash SPI & USB OTG conflicts" },
+    { cli: "repo-hygiene", mcp: "mcu_repo_hygiene", cat: "gate", desc: "Enforce single-.ioc invariant, zero duplicate compile items & USER CODE bridges" },
+    { cli: "host-test", mcp: "mcu_host_test", cat: "gate", desc: "Compile and run pure-C11 host unit tests for FSMs and lock-free ring buffers" },
+    { cli: "svd-query", mcp: "mcu_svd_query", cat: "svd", desc: "Query CMSIS-SVD peripheral/register/bitfield layout offline" },
+    { cli: "svd-read", mcp: "mcu_svd_read", cat: "svd", desc: "Read registers via jlink/gdb/probe-rs/virtual/mock and evaluate bitfield assertions" },
+    { cli: "clock-check", mcp: "mcu_clock_check", cat: "svd", desc: "Verify real STM32 RCC SYSCLK/HCLK/PCLK frequencies and FLASH_ACR wait states" },
+    { cli: "fault-decode", mcp: "mcu_fault_decode", cat: "svd", desc: "Decode Cortex-M0+/M3/M4/M7/M33 HardFault/BusFault/UsageFault with ELF addr2line" },
+    { cli: "esp-fault-decode", mcp: "mcu_esp_fault_decode", cat: "svd", desc: "Decode ESP32 Guru Meditation, Backtrace & WDT panic logs" },
+    { cli: "hil-run", mcp: "mcu_hil_run", cat: "hil", desc: "Execute declarative mcu_flow.json across 6 backends (probe-rs/jlink/openocd/pyocd/virtual/velxio)" },
+    { cli: "virtual-hil", mcp: "mcu_virtual_hil_run", cat: "hil", desc: "Run boardless virtual HIL playbook/JSONL worker or optional Velxio bridge" },
+    { cli: "velxio-probe", mcp: "mcu_velxio_probe", cat: "hil", desc: "Probe external Velxio HTTP /health service, CLI wrapper, or MCP script" },
+    { cli: "probe-list", mcp: "mcu_probe_list", cat: "hil", desc: "Enumerate connected J-Link, ST-Link, probe-rs debuggers and USB serial ports" },
+    { cli: "probe-rs-info", mcp: "mcu_probe_rs_info", cat: "hil", desc: "Identify connected chip via probe-rs mi info or query built-in chip registry" },
+    { cli: "probe-rs-flash", mcp: "mcu_probe_rs_flash", cat: "hil", desc: "Safety-locked firmware download & verify via probe-rs v0.32" },
+    { cli: "probe-rs-rtt", mcp: "mcu_probe_rs_rtt", cat: "hil", desc: "Capture or convert probe-rs RTT logs into Pyqt_Rtt_Viewer JSONL + audit" },
+    { cli: "probe-rs-reset", mcp: "mcu_probe_rs_reset", cat: "hil", desc: "Reset target via probe-rs reset (pin or core method)" },
+    { cli: "rtos-audit", mcp: "mcu_rtos_audit", cat: "rtos", desc: "Audit FreeRTOSConfig.h heap budget, xTaskCreate stacks, NVIC FromISR & safety hooks" },
+    { cli: "rtt-audit", mcp: "mcu_rtt_audit", cat: "rtos", desc: "Audit raw RTT logs or Pyqt_Rtt_Viewer JSONL for panics, WDT resets & channel stats" },
+    { cli: "log-analyze", mcp: "mcu_log_analyze", cat: "rtos", desc: "Analyze RTT/serial logs for [BOOT], [FSM] transition timelines & error signatures" }
+  ];
+
+  var activeCat = "all";
+  var searchEl = document.getElementById("ref-search");
+  var tbodyEl = document.getElementById("ref-tbody");
+
+  function renderTable() {
+    var q = (searchEl.value || "").trim().toLowerCase();
+    var rows = COMMANDS.filter(function (c) {
+      if (activeCat !== "all" && c.cat !== activeCat) return false;
+      if (!q) return true;
+      return (c.cli + " " + c.mcp + " " + c.desc).toLowerCase().indexOf(q) !== -1;
+    });
+    tbodyEl.innerHTML = rows.map(function (c) {
+      return (
+        "<tr>" +
+        '<td class="mono"><strong>' + c.cli + "</strong></td>" +
+        '<td class="mono">' + c.mcp + "</td>" +
+        '<td><span class="tag tag-slate">' + c.cat + "</span></td>" +
+        "<td>" + c.desc + "</td>" +
+        "</tr>"
+      );
+    }).join("");
+  }
+
+  searchEl.addEventListener("input", renderTable);
+  document.querySelectorAll("#ref-cats .pill").forEach(function (pill) {
+    pill.addEventListener("click", function () {
+      document.querySelectorAll("#ref-cats .pill").forEach(function (p) { p.classList.remove("active"); });
+      pill.classList.add("active");
+      activeCat = pill.getAttribute("data-cat");
+      renderTable();
+    });
+  });
+  renderTable();
+})();
+</script>
+</body>
+</html>

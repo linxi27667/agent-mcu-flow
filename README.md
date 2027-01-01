@@ -1,10 +1,13 @@
 # agent-mcu-flow
 
 [![CI](https://github.com/linxi27667/agent-mcu-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/linxi27667/agent-mcu-flow/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-0E6B47.svg)](https://linxi27667.github.io/agent-mcu-flow/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 29 subcommands) + **28-tool** stdio MCP server (`agent-mcu mcp`), unified backend switching (`probe-rs | jlink | openocd | pyocd | virtual | velxio`), boardless deterministic virtual HIL simulator + optional external Velxio bridge (`virtual-hil`, `velxio-probe`), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` + FreeRTOS C/header static auditor (`ioc-audit`, `rtos-audit`), raw + `Pyqt_Rtt_Viewer v2.0` JSONL RTT bridge (`rtt-audit`), ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
+**AI-native end-to-end multi-MCU development & Hardware-in-the-Loop (HIL) workflow platform** for **STM32, ESP32, TI MSPM0, and RISC-V (CH32V)** — zero runtime pip dependencies, unified CLI (`agent-mcu`, 30 subcommands) + **29-tool** stdio MCP server (`agent-mcu mcp`), turnkey firmware CI & local verification gate bootstrap (`init-ci` for GitHub Actions / Makefile / Justfile), unified backend switching (`probe-rs | jlink | openocd | pyocd | virtual | velxio`), boardless deterministic virtual HIL simulator + optional external Velxio bridge (`virtual-hil`, `velxio-probe`), pluggable single-`main` target packs (`targets/<mcu>/`), bidirectional EDA-to-MCU pin-drift contract (`pin-audit`), single-source Keil5 AC6 + CMake ARM-GCC dual-build sync (`build-sync`), `.ioc` + FreeRTOS C/header static auditor (`ioc-audit`, `rtos-audit`), raw + `Pyqt_Rtt_Viewer v2.2` JSONL RTT bridge (`rtt-audit`), ELF32 + `.map` DMA SRAM vs CCMRAM/DTCM placement gate (`size-gate`), pure-C host FSM/ring-buffer tests, and declarative `mcu_flow.json` closed-loop execution.
+
+> **Interactive Docs & 6-Backend HIL Matrix**: [linxi27667.github.io/agent-mcu-flow](https://linxi27667.github.io/agent-mcu-flow/) (zero-CDN offline HTML5+SVG)
 
 Part of the `agent-*` cross-surface & hardware-to-firmware automation suite:
 - [`agent-eda-flow`](https://github.com/linxi27667/agent-eda-flow) — EasyEDA Pro schematic, EMC circuit blocks & 4-layer PCB / MCU handoff automation
@@ -22,7 +25,7 @@ Instead of fragmenting MCU support across diverging Git branches, `agent-mcu-flo
 
 ```text
 agent-mcu-flow/
-├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI, 28-tool MCP, probe-rs + virtual/velxio HIL, Pin Contract, Dual-Build Sync, Hygiene, RTOS/RTT Audit, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
+├── src/agent_mcu_flow/          # Chip-agnostic engine (CLI 30 cmds, 29-tool MCP, init-ci, probe-rs + virtual/velxio HIL, Pin Contract, Dual-Build Sync, Hygiene, RTOS/RTT Audit, SVD, Size/DMA Gate, Host C Tests, HIL Runner)
 ├── targets/                     # Pluggable MCU packs (add a new chip = add 1 folder, zero merge conflicts)
 │   ├── stm32/                   # 5 Golden CubeMX .ioc clock bases (F1/F4/G4/H7) + UM1718 CLI + J-Link/SVD
 │   ├── esp32/                   # ESP32/S2/S3/C3/C6/P4 anti-bricking pinmap audit + Guru Meditation decoder + ESP-IDF scripts
@@ -32,6 +35,7 @@ agent-mcu-flow/
 │   ├── stm32f407-dual-track/    # Track A (CubeMX+CMake) + Track B (RM0090 bare-metal registers) + Safety FSM + Host C tests
 │   ├── esp32s3-idf-pilot/       # ESP32-S3 pilot sharing the exact same pure-C Safety FSM + pinmap audit + Host C tests
 │   └── virtual-hil/             # Boardless deterministic STM32/ESP32 scenarios, mcu_flow.virtual.json & sample JSONL worker
+├── docs/index.html              # Zero-CDN GitHub Pages interactive engineering docs & 6-backend HIL matrix
 ├── docs/REAL_HARDWARE_BRINGUP_CHECKLIST.md
 ├── docs/VIRTUAL_HIL_INTERFACE.md
 └── skills/agent-mcu-flow/SKILL.md
@@ -39,7 +43,7 @@ agent-mcu-flow/
 
 ---
 
-## Core Capabilities (`v0.6.0`)
+## Core Capabilities (`v0.7.0`)
 
 1. **Bidirectional EDA-to-MCU Pin Contract & Industrial CubeMX Audits**:
    - `agent-mcu pin-audit <hardware_spec.json|.enet> <firmware_dir>`: Detects post-revision pin drift (`PIN_DRIFT`), duplicate pin bindings (`PIN_DUP`), signal conflicts (`PIN_SIGNAL_CONFLICT`), and reserved-pin misuse (`PIN_RESERVED`) across `board_pins.h`, `board_config.h`, CubeMX `main.h`, and `.ioc`, and emits canonical `board_pins.h` with SHA-256 provenance.
@@ -70,6 +74,9 @@ agent-mcu-flow/
    - Strict honesty in every manifest and report: virtual runs ALWAYS keep `"hardware_verified": false` and record `"virtual_verified": true|false` plus `"simulation_backend": "virtual"|"velxio"`.
    - `svd-read`, `clock-check`, and `fault-decode` accept `--backend virtual --scenario <scenario.json>` to reuse zero-dependency SVD/clock/fault engines directly on virtual register snapshots.
    - `agent-mcu velxio-probe [--url ...] [--cli ...] [--json]` checks external Velxio readiness and prints Docker/env setup hints when offline.
+7. **Turnkey Firmware CI & Project Bootstrap Generator + Zero-CDN Interactive Docs (`v0.7.0`)**:
+   - `agent-mcu init-ci --target stm32|esp32|mspm0|ch32v [--out <dir>] [--formats github-actions,makefile,justfile] [--dry-run]`: Generates ready-to-use GitHub Actions workflows (`.github/workflows/mcu-ci.yml`), literal-tab `Makefile`, and `Justfile` verification gates wiring `arch-check --bsp-layer-check`, `pin-audit` / `esp-pin-audit`, `rtos-audit`, `size-gate` (ELF32 + `-fstack-usage` + DMA SRAM), `host-test`, and boardless `virtual-hil` smoke verification. Also exposed via MCP `mcu_init_ci`.
+   - Zero-CDN offline GitHub Pages showcase (`docs/index.html` + `docs/.nojekyll`) covering the 6-backend HIL architecture, CMSIS-SVD/HardFault pipeline, `BSP-APP-TASK` layer gate, `init-ci` target previewer, and searchable 30 CLI / 29 MCP reference.
 
 ---
 
@@ -114,13 +121,17 @@ uv run agent-mcu hil-run examples/virtual-hil/mcu_flow.virtual.json --backend vi
 uv run agent-mcu clock-check --backend virtual --scenario examples/virtual-hil/stm32f407_safety_scenario.json --family STM32F407ZE --hse-mhz 8 --expect-sysclk-mhz 168 --json
 uv run agent-mcu velxio-probe --json
 
-# 9. Start 28-tool zero-dependency stdio MCP server
+# 9. Bootstrap firmware CI (GitHub Actions + Makefile + Justfile) for STM32 / ESP32 / MSPM0 / CH32V
+uv run agent-mcu init-ci --target stm32 --mcu STM32F407ZET6 --name lift_ctrl --out ./my_dual_fw --json
+uv run agent-mcu init-ci --target esp32 --mcu esp32s3 --dry-run --json
+
+# 10. Start 29-tool zero-dependency stdio MCP server
 uv run agent-mcu mcp
 ```
 
-## MCP Server Tools (`agent-mcu mcp`, 28 Tools)
+## MCP Server Tools (`agent-mcu mcp`, 29 Tools)
 
-`mcu_detect_env` · `mcu_probe_list` · `mcu_svd_query` · `mcu_svd_read` · `mcu_clock_check` · `mcu_fault_decode` · `mcu_ioc_audit` · `mcu_cubemx_apply` · `mcu_esp_pin_audit` · `mcu_esp_fault_decode` · `mcu_arch_check` · `mcu_size_gate` · `mcu_host_test` · `mcu_log_analyze` · `mcu_hil_run` · `mcu_scaffold` · `mcu_pin_audit` · `mcu_build_sync` · `mcu_keil_build` · `mcu_repo_hygiene` · `mcu_rtos_audit` · `mcu_rtt_audit` · `mcu_probe_rs_info` · `mcu_probe_rs_flash` · `mcu_probe_rs_rtt` · `mcu_probe_rs_reset` · `mcu_virtual_hil_run` · `mcu_velxio_probe`
+`mcu_detect_env` · `mcu_probe_list` · `mcu_svd_query` · `mcu_svd_read` · `mcu_clock_check` · `mcu_fault_decode` · `mcu_ioc_audit` · `mcu_cubemx_apply` · `mcu_esp_pin_audit` · `mcu_esp_fault_decode` · `mcu_arch_check` · `mcu_size_gate` · `mcu_host_test` · `mcu_log_analyze` · `mcu_hil_run` · `mcu_scaffold` · `mcu_pin_audit` · `mcu_build_sync` · `mcu_keil_build` · `mcu_repo_hygiene` · `mcu_rtos_audit` · `mcu_rtt_audit` · `mcu_probe_rs_info` · `mcu_probe_rs_flash` · `mcu_probe_rs_rtt` · `mcu_probe_rs_reset` · `mcu_virtual_hil_run` · `mcu_velxio_probe` · `mcu_init_ci`
 
 ## Real Hardware Bring-Up Checklist
 

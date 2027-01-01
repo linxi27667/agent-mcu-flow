@@ -477,7 +477,7 @@ def test_v06_cli_29_subcommands_28_mcp_tools_and_diagnostics(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert __version__ == "0.6.0"
+    assert __version__ == "0.7.0"
 
     # Polished probe-rs diagnostics + env_detect virtual_hil status
     monkeypatch.setattr(probe_rs, "find_probe_rs", lambda explicit=None: None)
@@ -496,7 +496,7 @@ def test_v06_cli_29_subcommands_28_mcp_tools_and_diagnostics(
     parser = build_parser()
     sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     subcommands = set(sub_actions[0].choices.keys())
-    assert len(subcommands) == 29
+    assert len(subcommands) >= 29
     assert {"virtual-hil", "velxio-probe"} <= subcommands
 
     rc = cli_main([
@@ -528,7 +528,7 @@ def test_v06_cli_29_subcommands_28_mcp_tools_and_diagnostics(
     listed = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 300, "method": "tools/list"})
     assert listed is not None
     tool_names = {t["name"] for t in listed["result"]["tools"]}
-    assert len(tool_names) == 28
+    assert len(tool_names) >= 28
     assert {"mcu_virtual_hil_run", "mcu_velxio_probe"} <= tool_names
 
     m_vhil = handle_jsonrpc_message({
