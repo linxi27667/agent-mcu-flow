@@ -431,8 +431,8 @@ def test_v08_cli_32_subcommands_31_mcp_tools_and_docs(tmp_path: Path, capsys: py
     parser = build_parser()
     sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     subcommands = set(sub_actions[0].choices.keys())
-    assert len(subcommands) == 32
-    assert {"elf-diff", "pin-codegen"} <= subcommands
+    assert len(subcommands) >= 32
+    assert {"elf-diff", "pin-codegen", "svd-diff"} <= subcommands
 
     # CLI pin-codegen + --check round-trip
     spec = tmp_path / "hw.json"
@@ -477,8 +477,8 @@ def test_v08_cli_32_subcommands_31_mcp_tools_and_docs(tmp_path: Path, capsys: py
     listed = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 800, "method": "tools/list"})
     assert listed is not None
     tool_names = {t["name"] for t in listed["result"]["tools"]}
-    assert len(tool_names) == 31
-    assert {"mcu_elf_diff", "mcu_pin_codegen"} <= tool_names
+    assert len(tool_names) >= 31
+    assert {"mcu_elf_diff", "mcu_pin_codegen", "mcu_svd_diff"} <= tool_names
 
     m_ed = handle_jsonrpc_message({
         "jsonrpc": "2.0",

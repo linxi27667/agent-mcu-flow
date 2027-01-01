@@ -15,7 +15,7 @@ from agent_mcu_flow.ci_gen import (
 )
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
 from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
-from agent_mcu_flow.elf_diff import diff_elf_builds, render_elf_diff_markdown
+from agent_mcu_flow.elf_diff import diff_elf_builds, render_elf_diff_html, render_elf_diff_markdown
 from agent_mcu_flow.env_detect import detect_environment
 from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
 from agent_mcu_flow.hil_runner import run_hil_flow
@@ -54,6 +54,11 @@ from agent_mcu_flow.svd import (
     discover_svd,
     query_svd_payload,
     read_and_assert_registers,
+)
+from agent_mcu_flow.svd_diff import (
+    diff_svd_snapshots,
+    render_svd_diff_html,
+    render_svd_diff_markdown,
 )
 from agent_mcu_flow.virtual_hil import (
     SUPPORTED_HIL_BACKENDS,
@@ -550,7 +555,30 @@ TOOLS: list[dict[str, Any]] = [
                 "forbid_new_dynamic_stack": {"type": "boolean", "default": True},
                 "top_n": {"type": "integer", "default": 15},
                 "out_md": {"type": "string"},
+                "out_html": {"type": "string"},
             },
+        },
+    },
+    {
+        "name": "mcu_svd_diff",
+        "description": "Compare two MCU register snapshots (healthy vs faulty board) via CMSIS-SVD bitfield decoding with Bring-up root-cause diagnostics (RCC/NVIC/GPIO/DMA) and optional zero-CDN HTML+SVG report.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "svd": {"type": "string"},
+                "device": {"type": "string"},
+                "good_snapshot": {"type": "string"},
+                "bad_snapshot": {"type": "string"},
+                "good_label": {"type": "string", "default": "good_board"},
+                "bad_label": {"type": "string", "default": "faulty_board"},
+                "peripherals": {"type": "array", "items": {"type": "string"}},
+                "registers": {"type": "array", "items": {"type": "string"}},
+                "ignore_fields": {"type": "array", "items": {"type": "string"}},
+                "include_unchanged": {"type": "boolean", "default": False},
+                "out_md": {"type": "string"},
+                "out_html": {"type": "string"},
+            },
+            "required": ["good_snapshot", "bad_snapshot"],
         },
     },
     {
@@ -897,11 +925,11 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             head_map=args.get("head_map"),
             base_build_dir=args.get("base_build_dir"),
             head_build_dir=args.get("head_build_dir"),
-            max_flash_delta_bytes=args.get("max_flash_delta_bytes"),
-            max_ram_delta_bytes=args.get("max_ram_delta_bytes"),
-            max_stack_delta_bytes=args.get("max_stack_delta_bytes"),
-            max_symbol_delta_bytes=args.get("max_symbol_delta_bytes"),
-            max_func_stack_bytes=args.get("max_func_stack_bytes"),
+            max_flash_delta_bytes=args.get("max_flash_delta_bytes", args.get("max_flash_delta")),
+            max_ram_delta_bytes=args.get("max_ram_delta_bytes", args.get("max_ram_delta")),
+            max_stack_delta_bytes=args.get("max_stack_delta_bytes", args.get("max_stack_delta")),
+            max_symbol_delta_bytes=args.get("max_symbol_delta_bytes", args.get("max_symbol_delta")),
+            max_func_stack_bytes=args.get("max_func_stack_bytes", args.get("max_func_stack")),
             forbid_new_dynamic_stack=bool(args.get("forbid_new_dynamic_stack", True)),
             top_n=int(args.get("top_n", 15)),
         )
@@ -910,6 +938,37 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(render_elf_diff_markdown(rep), encoding="utf-8", newline="\n")
             rep["out_md"] = str(out_p.resolve())
+        if args.get("out_html"):
+            out_h = Path(args["out_html"])
+            out_h.parent.mkdir(parents=True, exist_ok=True)
+            out_h.write_text(render_elf_diff_html(rep), encoding="utf-8", newline="\n")
+            rep["out_html"] = str(out_h.resolve())
+        return rep
+    if name == "mcu_svd_diff":
+        svd = discover_svd(args.get("device"), args.get("svd"))
+        if not svd:
+            raise FileNotFoundError("SVD file not found")
+        rep = diff_svd_snapshots(
+            svd,
+            args["good_snapshot"],
+            args["bad_snapshot"],
+            peripherals=args.get("peripherals"),
+            registers=args.get("registers"),
+            ignore_fields=args.get("ignore_fields"),
+            include_unchanged=bool(args.get("include_unchanged", False)),
+            good_label=str(args.get("good_label", "good_board")),
+            bad_label=str(args.get("bad_label", "faulty_board")),
+        )
+        if args.get("out_md"):
+            out_p = Path(args["out_md"])
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(render_svd_diff_markdown(rep), encoding="utf-8", newline="\n")
+            rep["out_md"] = str(out_p.resolve())
+        if args.get("out_html"):
+            out_h = Path(args["out_html"])
+            out_h.parent.mkdir(parents=True, exist_ok=True)
+            out_h.write_text(render_svd_diff_html(rep), encoding="utf-8", newline="\n")
+            rep["out_html"] = str(out_h.resolve())
         return rep
     if name == "mcu_pin_codegen":
         return codegen_board_pins(

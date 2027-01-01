@@ -16,7 +16,7 @@ from agent_mcu_flow.ci_gen import (
 )
 from agent_mcu_flow.cubemx import apply_cubemx_spec, audit_ioc, parse_ioc, render_ioc_markdown
 from agent_mcu_flow.dual_build import run_keil_build, sync_dual_build
-from agent_mcu_flow.elf_diff import diff_elf_builds, render_elf_diff_markdown
+from agent_mcu_flow.elf_diff import diff_elf_builds, render_elf_diff_html, render_elf_diff_markdown
 from agent_mcu_flow.env_detect import detect_environment
 from agent_mcu_flow.esp32 import audit_esp32_pinmap, decode_esp32_fault
 from agent_mcu_flow.hil_runner import run_hil_flow
@@ -56,6 +56,11 @@ from agent_mcu_flow.svd import (
     discover_svd,
     query_svd_payload,
     read_and_assert_registers,
+)
+from agent_mcu_flow.svd_diff import (
+    diff_svd_snapshots,
+    render_svd_diff_html,
+    render_svd_diff_markdown,
 )
 from agent_mcu_flow.virtual_hil import (
     SUPPORTED_HIL_BACKENDS,
@@ -140,6 +145,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_sr.add_argument("-r", "--registers", nargs="+", required=True)
     p_sr.add_argument("-e", "--expect", action="append", default=[])
     p_sr.add_argument("--halt", action="store_true")
+
+    p_sd = sub.add_parser(
+        "svd-diff",
+        help="Compare two MCU register snapshots (healthy vs faulty board) via CMSIS-SVD bitfields & Bring-up diagnostics",
+    )
+    p_sd.add_argument("--svd", help="Path to CMSIS-SVD XML file")
+    p_sd.add_argument("--device", help="MCU device name for automatic SVD discovery")
+    p_sd.add_argument("--good", "--base", dest="good_snapshot", type=Path, required=True, help="Healthy/reference board register snapshot (JSON or text dump)")
+    p_sd.add_argument("--bad", "--head", dest="bad_snapshot", type=Path, required=True, help="Faulty/target board register snapshot (JSON or text dump)")
+    p_sd.add_argument("--good-label", default="good_board", help="Display label for reference snapshot")
+    p_sd.add_argument("--bad-label", default="faulty_board", help="Display label for faulty/target snapshot")
+    p_sd.add_argument("-p", "--peripherals", nargs="+", help="Optional peripheral filter list (e.g. RCC GPIOA DMA1)")
+    p_sd.add_argument("-r", "--registers", nargs="+", help="Optional register filter list (e.g. RCC.CFGR GPIOA.MODER)")
+    p_sd.add_argument("--ignore-field", action="append", default=[], help="Volatile bitfield to ignore (repeatable, e.g. USART1.SR.TXE)")
+    p_sd.add_argument("--include-unchanged", action="store_true", help="Include unchanged registers in output")
+    p_sd.add_argument("--fail-on-diff", action="store_true", help="Return exit code 2 when any register/bitfield differs")
+    p_sd.add_argument("--out-md", type=Path, help="Optional Markdown diagnostic report path")
+    p_sd.add_argument("--out-html", type=Path, help="Optional zero-CDN offline HTML+SVG diagnostic report path")
+    p_sd.add_argument("--json", action="store_true")
 
     p_clk = sub.add_parser("clock-check", help="Verify STM32 RCC + FLASH_ACR real frequencies")
     _add_hw_args(p_clk)
@@ -237,14 +261,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_ed.add_argument("--head-map", type=Path, help="Candidate/head GNU ld or Keil armlink .map file")
     p_ed.add_argument("--base-build-dir", type=Path, help="Baseline build directory containing GCC *.su stack files")
     p_ed.add_argument("--head-build-dir", type=Path, help="Candidate/head build directory containing GCC *.su stack files")
-    p_ed.add_argument("--max-flash-delta-bytes", type=int, help="Fail CI if Flash grows by more than N bytes")
-    p_ed.add_argument("--max-ram-delta-bytes", type=int, help="Fail CI if RAM grows by more than N bytes")
-    p_ed.add_argument("--max-stack-delta-bytes", type=int, help="Fail CI if any function stack grows by more than N bytes")
-    p_ed.add_argument("--max-symbol-delta-bytes", type=int, help="Fail CI if any single symbol grows by more than N bytes")
-    p_ed.add_argument("--max-func-stack-bytes", type=int, help="Fail CI if any function in head exceeds N stack bytes")
+    p_ed.add_argument("--max-flash-delta-bytes", "--max-flash-delta", dest="max_flash_delta_bytes", type=int, help="Fail CI if Flash grows by more than N bytes")
+    p_ed.add_argument("--max-ram-delta-bytes", "--max-ram-delta", dest="max_ram_delta_bytes", type=int, help="Fail CI if RAM grows by more than N bytes")
+    p_ed.add_argument("--max-stack-delta-bytes", "--max-stack-delta", dest="max_stack_delta_bytes", type=int, help="Fail CI if any function stack grows by more than N bytes")
+    p_ed.add_argument("--max-symbol-delta-bytes", "--max-symbol-delta", dest="max_symbol_delta_bytes", type=int, help="Fail CI if any single symbol grows by more than N bytes")
+    p_ed.add_argument("--max-func-stack-bytes", "--max-func-stack", dest="max_func_stack_bytes", type=int, help="Fail CI if any function in head exceeds N stack bytes")
     p_ed.add_argument("--allow-new-dynamic-stack", action="store_true", help="Do not fail when a new dynamic-stack function is introduced")
     p_ed.add_argument("--top-n", type=int, default=15, help="Number of top symbol/stack deltas to report (default: 15)")
     p_ed.add_argument("--out-md", type=Path, help="Optional Markdown summary report output path")
+    p_ed.add_argument("--out-html", type=Path, help="Optional zero-CDN offline HTML+SVG firmware health & diff report path")
     p_ed.add_argument("--json", action="store_true")
 
     p_bs = sub.add_parser("build-sync", help="Synchronize single-source build_sources.json with Keil5 .uvprojx and CMake")
@@ -459,6 +484,35 @@ def main(argv: list[str] | None = None) -> int:
             rep = read_and_assert_registers(svd, _hw_backend(args), args.registers, expectations=args.expect, halt=args.halt)
             _emit(rep, True)
             return 0 if rep["passed"] else 2
+        if args.cmd == "svd-diff":
+            svd = discover_svd(args.device, args.svd)
+            if not svd:
+                raise FileNotFoundError("SVD file not found")
+            rep = diff_svd_snapshots(
+                svd,
+                args.good_snapshot,
+                args.bad_snapshot,
+                peripherals=args.peripherals,
+                registers=args.registers,
+                ignore_fields=args.ignore_field,
+                include_unchanged=args.include_unchanged,
+                good_label=args.good_label,
+                bad_label=args.bad_label,
+            )
+            if args.out_md:
+                md = render_svd_diff_markdown(rep)
+                args.out_md.parent.mkdir(parents=True, exist_ok=True)
+                args.out_md.write_text(md, encoding="utf-8", newline="\n")
+                rep["out_md"] = str(args.out_md.resolve())
+            if args.out_html:
+                html_txt = render_svd_diff_html(rep)
+                args.out_html.parent.mkdir(parents=True, exist_ok=True)
+                args.out_html.write_text(html_txt, encoding="utf-8", newline="\n")
+                rep["out_html"] = str(args.out_html.resolve())
+            _emit(rep, True)
+            if args.fail_on_diff and not rep["identical"]:
+                return 2
+            return 0
         if args.cmd == "clock-check":
             fam = args.family or args.device
             if not fam:
@@ -581,6 +635,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.out_md.parent.mkdir(parents=True, exist_ok=True)
                 args.out_md.write_text(md, encoding="utf-8", newline="\n")
                 rep["out_md"] = str(args.out_md.resolve())
+            if args.out_html:
+                html_txt = render_elf_diff_html(rep)
+                args.out_html.parent.mkdir(parents=True, exist_ok=True)
+                args.out_html.write_text(html_txt, encoding="utf-8", newline="\n")
+                rep["out_html"] = str(args.out_html.resolve())
             _emit(rep, True)
             return 0 if rep["passed"] else 2
         if args.cmd == "build-sync":

@@ -1,6 +1,7 @@
 """Zero-dependency ELF32/.map build-to-build footprint, symbol & GCC stack regression diff."""
 from __future__ import annotations
 
+import html
 import re
 import struct
 from pathlib import Path
@@ -821,3 +822,223 @@ def render_elf_diff_markdown(report: dict[str, Any]) -> str:
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _escape_safe(text: Any) -> str:
+    raw = str(text or "")
+    return html.escape(raw.replace("https://", "hxxps://").replace("http://", "hxxp://"), quote=True)
+
+
+def _render_region_delta_svg(summary: dict[str, Any] | None) -> str:
+    if not summary:
+        return (
+            '<svg viewBox="0 0 680 64" width="100%" height="64" xmlns="http://www.w3.org/2000/svg" '
+            'role="img" aria-label="Memory Delta Chart">'
+            '<rect width="680" height="64" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>'
+            '<text x="16" y="37" fill="#64748b" font-size="12" font-family="system-ui,sans-serif">'
+            "Stack-only diff mode (no ELF/.map region summary).</text></svg>"
+        )
+
+    rows = [
+        ("Flash", summary["flash"]),
+        ("RAM", summary["ram"]),
+        (".text", summary["text"]),
+        (".data", summary["data"]),
+        (".bss", summary["bss"]),
+    ]
+    w = 680
+    row_h = 32
+    pad_l, pad_r, pad_t = 90, 140, 26
+    h = pad_t + len(rows) * row_h + 16
+    plot_w = w - pad_l - pad_r
+    mid_x = pad_l + plot_w / 2.0
+    max_abs = max((abs(int(m["delta_bytes"])) for _, m in rows), default=1) or 1
+
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" height="{h}" xmlns="http://www.w3.org/2000/svg" '
+        'role="img" aria-label="Firmware Memory Region Delta Chart">',
+        f'<rect width="{w}" height="{h}" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>',
+        '<text x="16" y="18" fill="#334155" font-size="11" font-weight="700" font-family="ui-monospace,monospace">'
+        "FOOTPRINT DELTA BY MEMORY REGION (BYTES)</text>",
+        f'<line x1="{mid_x:.1f}" y1="{pad_t}" x2="{mid_x:.1f}" y2="{h - 10}" stroke="#94a3b8" stroke-dasharray="3,3"/>',
+    ]
+    for idx, (label, m) in enumerate(rows):
+        y = pad_t + idx * row_h + 5
+        delta = int(m["delta_bytes"])
+        half_w = plot_w / 2.0 - 6.0
+        bw = (abs(delta) / max_abs) * half_w if delta != 0 else 2.0
+        if delta > 0:
+            bx = mid_x
+            fill = "#dc2626"
+        elif delta < 0:
+            bx = mid_x - bw
+            fill = "#0f766e"
+        else:
+            bx = mid_x - 1.0
+            fill = "#94a3b8"
+        sign = "+" if delta > 0 else ""
+        pct = f" ({sign}{m['delta_pct']:.1f}%)" if m.get("delta_pct") is not None else ""
+        parts.append(
+            f'<text x="{pad_l - 10}" y="{y + 14}" text-anchor="end" fill="#0f172a" font-size="12" '
+            f'font-weight="600" font-family="ui-monospace,monospace">{_escape_safe(label)}</text>'
+        )
+        parts.append(f'<rect x="{bx:.1f}" y="{y + 1}" width="{max(2.0, bw):.1f}" height="18" rx="3" fill="{fill}" opacity="0.9"/>')
+        parts.append(
+            f'<text x="{pad_l + plot_w + 10}" y="{y + 14}" fill="#334155" font-size="11" '
+            f'font-family="ui-monospace,monospace">{sign}{delta:,} B{pct}</text>'
+        )
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def render_elf_diff_html(
+    report: dict[str, Any],
+    *,
+    svd_diff: dict[str, Any] | None = None,
+    title: str | None = None,
+) -> str:
+    """Render an offline zero-CDN single-file HTML+SVG firmware footprint & regression report."""
+    passed = bool(report.get("passed"))
+    verdict = "PASS" if passed else "FAIL"
+    badge_bg = "#dcfce7" if passed else "#fee2e2"
+    badge_fg = "#166534" if passed else "#991b1b"
+    page_title = title or f"Firmware Footprint & Stack Regression Report ({verdict})"
+    summary = report.get("summary")
+    stack = report.get("stack")
+    violations = report.get("violations") or []
+    chart_svg = _render_region_delta_svg(summary)
+
+    def _fmt_delta(val: int | None) -> str:
+        if val is None:
+            return "n/a"
+        return f"{val:+,} B"
+
+    flash_d = summary["flash"]["delta_bytes"] if summary else None
+    ram_d = summary["ram"]["delta_bytes"] if summary else None
+    stack_d = stack["max_delta_bytes"] if stack else None
+
+    sec_rows = ""
+    for sec in report.get("sections") or []:
+        sec_rows += (
+            f"<tr><td class='mono'>{_escape_safe(sec['name'])}</td>"
+            f"<td>{_escape_safe(sec['status'])}</td>"
+            f"<td class='mono'>{sec['base_bytes']:,}</td>"
+            f"<td class='mono'>{sec['head_bytes']:,}</td>"
+            f"<td class='mono {'bad' if sec['delta_bytes'] > 0 else ('good' if sec['delta_bytes'] < 0 else '')}'>"
+            f"{sec['delta_bytes']:+,}</td></tr>"
+        )
+
+    sym_rows = ""
+    for sym in (report.get("symbols") or {}).get("top_grown") or []:
+        sym_rows += (
+            f"<tr><td class='mono'>{_escape_safe(sym['symbol'])}</td>"
+            f"<td>{_escape_safe(sym['type'])}</td>"
+            f"<td class='mono'>{_escape_safe(sym['section'])}</td>"
+            f"<td class='mono'>{sym['base_bytes']:,}</td>"
+            f"<td class='mono'>{sym['head_bytes']:,}</td>"
+            f"<td class='mono bad'>+{sym['delta_bytes']:,}</td></tr>"
+        )
+
+    stack_rows = ""
+    if stack:
+        for fn in stack.get("regressed") or []:
+            stack_rows += (
+                f"<tr><td class='mono'>{_escape_safe(fn['function'])}</td>"
+                f"<td class='mono'>{fn['base_bytes']:,}</td>"
+                f"<td class='mono'>{fn['head_bytes']:,}</td>"
+                f"<td class='mono bad'>+{fn['delta_bytes']:,}</td>"
+                f"<td>{_escape_safe(fn['qualifier'])}</td></tr>"
+            )
+
+    viol_html = "".join(
+        f"<div class='viol'><strong class='mono'>[{_escape_safe(v['code'])}]</strong> {_escape_safe(v['message'])}</div>"
+        for v in violations
+    ) or "<p class='muted'>All configured Flash/RAM/Symbol/Stack CI gates passed.</p>"
+
+    svd_block = ""
+    if svd_diff:
+        ss = svd_diff.get("summary") or {}
+        d_items = "".join(
+            f"<li><strong class='mono'>[{_escape_safe(d['severity'].upper())}] {_escape_safe(d['register'])}</strong>: {_escape_safe(d['summary'])}</li>"
+            for d in (svd_diff.get("diagnostics") or [])[:12]
+        )
+        svd_block = (
+            "<section class='card'>"
+            f"<h2>Attached CMSIS-SVD Snapshot Diff ({_escape_safe(svd_diff.get('device', ''))})</h2>"
+            f"<p class='muted'>Compared {ss.get('total_registers_compared', 0)} registers &middot; "
+            f"{ss.get('changed_registers', 0)} changed &middot; {ss.get('total_changed_fields', 0)} changed bitfields &middot; "
+            f"{ss.get('critical_diagnostics', 0)} critical Bring-up hints.</p>"
+            + (f"<ul style='margin:10px 0 0 18px;font-size:13px;'>{d_items}</ul>" if d_items else "")
+            + "</section>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{_escape_safe(page_title)}</title>
+  <style>
+    *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{ font-family: "Segoe UI", system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; line-height: 1.5; padding: 24px 16px 48px; }}
+    .wrap {{ max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }}
+    .hero {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }}
+    h1 {{ font-size: 20px; font-weight: 700; }}
+    h2 {{ font-size: 15px; font-weight: 700; margin-bottom: 12px; color: #1e293b; }}
+    .sub {{ font-size: 13px; color: #475569; margin-top: 4px; }}
+    .badge {{ padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 700; background: {badge_bg}; color: {badge_fg}; }}
+    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }}
+    .kpi {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; }}
+    .kpi-lbl {{ font-size: 11.5px; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }}
+    .kpi-val {{ font-size: 21px; font-weight: 700; margin-top: 4px; font-family: ui-monospace, Consolas, monospace; }}
+    .card {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px; }}
+    .mono {{ font-family: ui-monospace, Consolas, monospace; }}
+    .muted {{ color: #64748b; font-size: 13px; }}
+    .viol {{ background: #fef2f2; border-left: 4px solid #dc2626; padding: 9px 12px; border-radius: 6px; margin-bottom: 8px; font-size: 13px; color: #7f1d1d; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
+    th, td {{ text-align: left; padding: 7px 10px; border-bottom: 1px solid #e2e8f0; }}
+    th {{ background: #f1f5f9; color: #334155; font-weight: 600; }}
+    .good {{ color: #0f766e; font-weight: 600; }}
+    .bad {{ color: #b91c1c; font-weight: 600; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div>
+        <h1>{_escape_safe(page_title)}</h1>
+        <div class="sub">Zero-CDN Offline Firmware Health &amp; Build-to-Build Audit Report</div>
+      </div>
+      <span class="badge">{verdict}</span>
+    </header>
+    <div class="kpis">
+      <div class="kpi"><div class="kpi-lbl">Flash Delta</div><div class="kpi-val">{_fmt_delta(flash_d)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">RAM Delta</div><div class="kpi-val">{_fmt_delta(ram_d)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Max Stack Delta</div><div class="kpi-val">{_fmt_delta(stack_d)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">CI Violations</div><div class="kpi-val">{len(violations)}</div></div>
+    </div>
+    <section class="card">
+      <h2>Memory Footprint Delta Chart</h2>
+      {chart_svg}
+    </section>
+    <section class="card">
+      <h2>CI Budget Gate Verdict</h2>
+      {viol_html}
+    </section>
+    <section class="card">
+      <h2>Top Grown Symbols</h2>
+      {f"<table><thead><tr><th>Symbol</th><th>Type</th><th>Section</th><th>Base (B)</th><th>Head (B)</th><th>Delta (B)</th></tr></thead><tbody>{sym_rows}</tbody></table>" if sym_rows else "<p class='muted'>No grown symbols detected.</p>"}
+    </section>
+    <section class="card">
+      <h2>Section Footprint Breakdown</h2>
+      {f"<table><thead><tr><th>Section</th><th>Status</th><th>Base (B)</th><th>Head (B)</th><th>Delta (B)</th></tr></thead><tbody>{sec_rows}</tbody></table>" if sec_rows else "<p class='muted'>No section diff entries.</p>"}
+    </section>
+    <section class="card">
+      <h2>Function Stack Regressions (-fstack-usage)</h2>
+      {f"<table><thead><tr><th>Function</th><th>Base (B)</th><th>Head (B)</th><th>Delta (B)</th><th>Qualifier</th></tr></thead><tbody>{stack_rows}</tbody></table>" if stack_rows else "<p class='muted'>No stack regressions detected.</p>"}
+    </section>
+    {svd_block}
+  </div>
+</body>
+</html>
+"""
